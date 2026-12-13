@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Brickyard">
 <title>Brickyard</title>
-<meta name="claude:search" content="Brickyard is a touch-first 3D brick building studio for iPad and the web. You search or browse about 200 bricks, plates, tiles, slopes, curves, arches, wedges, round parts, windows, doors, fences, technic bricks, plants and gears from a palette, choose a colour, and tap on a studded baseplate to snap them together, then orbit, paint, move, erase and step through build instructions. It resembles digital brick design CAD tools, with a parts list, undo, and a saved model library.">
+<meta name="claude:search" content="Brickyard is a touch-first 3D brick building studio for iPad and the web. You search or browse about 200 bricks, plates, tiles, slopes, curves, arches, wedges, round parts, windows, doors, fences, technic bricks, plants and gears, plus over 4,000 more from an open parts library from a palette, choose a colour, and tap on a studded baseplate to snap them together, then orbit, paint, move, erase and step through build instructions. It resembles digital brick design CAD tools, with a parts list, undo, and a saved model library.">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" href="icons/icon-192.png">
@@ -46,7 +46,13 @@ aside{grid-area:side;display:flex;flex-direction:column;border-right:1px solid v
 #cats button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
 #parts{flex:1;overflow-y:auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:6px 10px 16px;align-content:start;-webkit-overflow-scrolling:touch}
 #parts button{display:flex;flex-direction:column;align-items:center;padding:6px 4px 8px;border-radius:12px;border:2px solid transparent;background:var(--soft);font-size:13px;line-height:1.2;text-align:center;color:var(--mut)}
-#parts .none{grid-column:1/-1;font-size:14px;color:var(--mut);padding:8px 2px}
+#parts .none,#parts .sub{grid-column:1/-1;font-size:14px;color:var(--mut);padding:8px 2px;margin:0}
+#parts .sub{font-weight:500;color:var(--ink);padding-top:14px}
+#parts small{display:block;font-size:11px;opacity:.7}
+#parts .fail img{opacity:.2}
+#parts .more{grid-column:1/-1;flex-direction:row;justify-content:center;height:44px;color:var(--ink);font-weight:500}
+#libcat{grid-column:1/-1;font:inherit;font-size:16px;height:42px;border-radius:11px;border:1px solid var(--line);background:var(--soft);color:var(--ink);padding:0 8px}
+@media (max-width:720px){#parts .none,#parts .sub,#parts .more,#libcat{grid-column:auto;grid-row:1/-1;min-width:220px}}
 #parts button img{width:76px;height:76px}
 #parts button[aria-pressed=true]{border-color:var(--acc);color:var(--ink);background:var(--bg)}
 main{grid-area:view;position:relative;overflow:hidden;background:var(--sky)}
@@ -193,6 +199,7 @@ textarea{height:90px;resize:vertical;font-size:13px;font-family:ui-monospace,mon
    <button class="btn" id="mimp">Load pasted JSON</button>
    <label class="btn" style="display:flex;align-items:center;cursor:pointer">Open file…<input type="file" id="mfile" accept=".json,application/json,text/plain" hidden></label>
   </div>
+  <p class="note">Library parts: LDraw Parts Library, ldraw.org, CC BY 2.0. Brickyard is not affiliated with any toy company.</p>
   <p class="note">Models are kept in this browser on this device. Copy the JSON to back them up or move them to another device.</p>
  </div>
 </dialog>
@@ -212,6 +219,7 @@ textarea{height:90px;resize:vertical;font-size:13px;font-family:ui-monospace,mon
 
 <script src="three.min.js"></script>
 <script src="OrbitControls.js"></script>
+<script src="LDrawLoader.js"></script>
 <script>
 {
 const $=s=>document.querySelector(s);
@@ -408,7 +416,7 @@ dt('clip1x1','Plate 1×1 with clip',1,1,1,bClip);dt('bar1x2','Plate 1×2 with ba
 dt('antenna1x1x4','Antenna 1×1×4',1,1,12,bAntenna,{occ:occRound});dt('lamp1x1x6','Lamp post 1×1×6',1,1,18,bLamp,{xc:25,occ:occRound});
 
 const PM={};PARTS.forEach(p=>PM[p.id]=p);
-const CATS=[...new Set(PARTS.map(p=>p.cat))];
+const CATS=[...new Set(PARTS.map(p=>p.cat)),'Library'];
 
 THREE.ColorManagement.legacyMode=false;
 
@@ -538,16 +546,19 @@ function changed(){
 const mk=(p,c,x,y,z,r)=>({id:nid++,p,c,x,y,z,r});
 
 /* ---------- serialise ---------- */
-const exportModel=()=>JSON.stringify({app:'brickyard',v:1,name,base:[HALF*2,baseHex],bricks:bricks.map(b=>[b.p,b.c,b.x,b.y,b.z,b.r])});
+let missingRows=[];
+const exportModel=()=>JSON.stringify({app:'brickyard',v:1,name,base:[HALF*2,baseHex],bricks:bricks.map(b=>[b.p,b.c,b.x,b.y,b.z,b.r]).concat(missingRows)});
 function loadModel(data,keepUndo){
  let o=typeof data==='string'?JSON.parse(data):data;
  if(!o||!Array.isArray(o.bricks))throw new Error('No bricks found');
  [...bricks].forEach(b=>delB(b.id));
  const bs=Array.isArray(o.base)?o.base:[48,'#4f9a55'];
  if(BASESIZE.includes(bs[0])&&/^#[0-9a-f]{6}$/i.test(bs[1])){HALF=bs[0]/2;baseHex=bs[1];buildBase()}
- let skipped=0;
+ let skipped=0;missingRows=[];
  o.bricks.forEach(a=>{
+  if(!Array.isArray(a)){skipped++;return}
   const [p,c,x,y,z,r]=a;
+  if(typeof p==='string'&&p.startsWith('ld:')&&!PM[p]&&COLORS[c]&&[x,y,z,r].every(Number.isInteger)){missingRows.push([p,c,x,y,z,r]);return}
   if(!PM[p]||!COLORS[c]||![x,y,z,r].every(Number.isInteger)){skipped++;return}
   const b=mk(p,c,x,y,z,((r%4)+4)%4);
   if(fits(b))addB(b,bricks.length);else skipped++;
@@ -607,23 +618,102 @@ function thumb(pid,ci){
  return thumbC[key]=tr.domElement.toDataURL();
 }
 
+/* ---------- LDraw parts library ---------- */
+const LD_ROOT='https://raw.githubusercontent.com/gkjohnson/ldraw-parts-library/master/complete/ldraw/';
+let ldIndex=null,ldIndexP=null,ldLoader=null;const ldPending={};
+const ldOK=()=>!!THREE.LDrawLoader&&/^https?:$/.test(location.protocol)&&!/claudeusercontent|claude\.ai/.test(location.host);
+function loadIndex(){
+ if(ldIndex)return Promise.resolve(ldIndex);
+ return ldIndexP||(ldIndexP=fetch('ldraw-index.json').then(r=>{if(!r.ok)throw new Error('index');return r.json()}).then(o=>ldIndex=o.parts.map(([n,d,c])=>({n,d,c,id:'ld:'+n,lc:(n+' '+d+' '+c).toLowerCase().replace(/ x /g,'×')}))).catch(e=>{ldIndexP=null;throw e}));
+}
+function ldRegister(id,n,desc,group){
+ group.updateMatrixWorld(true);const gs=[];
+ group.traverse(o=>{if(o.isMesh){let g=o.geometry.clone();g.applyMatrix4(o.matrixWorld);g=ni(g);if(!g.attributes.normal)g.computeVertexNormals();gs.push(g)}});
+ if(!gs.length)throw new Error('empty part');
+ const g=merge(gs);g.rotateX(Math.PI);g.scale(1/20,1/20,1/20);g.computeBoundingBox();
+ const b=g.boundingBox,sx=b.max.x-b.min.x,sy=b.max.y-b.min.y,sz=b.max.z-b.min.z,h2=v=>Math.round(v*2)/2;
+ g.translate(-h2((b.max.x+b.min.x)/2),-b.min.y,-h2((b.max.z+b.min.z)/2));g.computeBoundingBox();g.computeBoundingSphere();
+ const p={id,cat:'Library',name:desc,ld:n,w:Math.max(1,Math.round(sx)),d:Math.max(1,Math.round(sz)),h:Math.max(1,Math.round((sy-.1)/U)),build:()=>({m:[]})};
+ PM[id]=p;geoC[id]=g;xgeoC[id]=null;return p;
+}
+function ldLoad(id){
+ if(PM[id])return Promise.resolve(PM[id]);
+ if(ldPending[id])return ldPending[id];
+ const n=id.slice(3);
+ return ldPending[id]=(async()=>{
+  if(!ldOK())throw new Error('Library parts need the Brickyard website');
+  if(!ldLoader){ldLoader=new THREE.LDrawLoader();ldLoader.setPartsLibraryPath(LD_ROOT)}
+  const idx=await loadIndex().catch(()=>null),e=idx&&idx.find(x=>x.n===n);
+  const group=await new Promise((res,rej)=>ldLoader.load(LD_ROOT+'parts/'+encodeURIComponent(n)+'.dat',res,undefined,rej));
+  return ldRegister(id,n,e?e.d:'Part '+n,group);
+ })().catch(err=>{delete ldPending[id];throw err});
+}
+async function ensureParts(ids){
+ const need=[...new Set(ids)].filter(i=>typeof i==='string'&&i.startsWith('ld:')&&!PM[i]);
+ if(!need.length)return 0;
+ toast(`Loading ${need.length} library part${need.length>1?'s':''}…`);
+ const r=await Promise.allSettled(need.map(ldLoad));
+ return r.filter(x=>x.status==='rejected').length;
+}
+async function loadModelAsync(data){
+ const o=typeof data==='string'?JSON.parse(data):data;
+ await ensureParts((o.bricks||[]).map(a=>a&&a[0]));
+ return loadModel(o);
+}
+
 /* ---------- UI: palette ---------- */
 let cat='Bricks',query='';
 function renderCats(){
- $('#cats').innerHTML=CATS.map(c=>`<button data-c="${c}" aria-pressed="${!query&&c===cat}">${c} <small>${PARTS.filter(p=>p.cat===c).length}</small></button>`).join('');
+ $('#cats').innerHTML=CATS.map(c=>`<button data-c="${c}" aria-pressed="${!query&&c===cat}">${c} <small>${c==='Library'?(ldIndex?ldIndex.length.toLocaleString():'4,000+'):PARTS.filter(p=>p.cat===c).length}</small></button>`).join('');
 }
+let libCat='',libShow=60;
+const esc2=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const tileB=(p,c)=>`<button data-p="${p.id}" aria-pressed="${p.id===partId}" title="${esc2(p.name)}"><img alt="" src="${thumb(p.id,c)}">${esc2(p.name)}</button>`;
+const tileL=e=>PM[e.id]?tileB(PM[e.id],Math.min(color,COLORS.length-1)):`<button data-p="${e.id}" aria-pressed="${e.id===partId}" title="${esc2(e.d)}"><img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" data-lazy="${e.id}">${esc2(e.d)}<small>${esc2(e.n)}</small></button>`;
+const libNote=()=>`<p class="none">Library parts come from the <a href="https://www.ldraw.org" target="_blank" rel="noopener">LDraw parts library</a> (CC BY 2.0). Each one downloads the first time you use it.</p>`;
 function renderParts(){
- const c=Math.min(color,COLORS.length-1);
- const q=query.toLowerCase().replace(/x/g,'×').split(/\s+/).filter(Boolean);
- const list=q.length?PARTS.filter(p=>q.every(w=>(p.name+' '+p.cat).toLowerCase().includes(w))).slice(0,60):PARTS.filter(p=>p.cat===cat);
- $('#parts').innerHTML=list.length?list.map(p=>`<button data-p="${p.id}" aria-pressed="${p.id===partId}" title="${p.name}"><img alt="" src="${thumb(p.id,c)}">${p.name}</button>`).join(''):'<p class="none">No parts match that search.</p>';
+ const c=Math.min(color,COLORS.length-1),el=$('#parts');
+ const q=query.toLowerCase().replace(/(\d)\s*x\s*(?=\d)/g,'$1×').split(/\s+/).filter(Boolean);
+ let html='';
+ if(q.length){
+  html=PARTS.filter(p=>q.every(w=>(p.name+' '+p.cat).toLowerCase().includes(w))).slice(0,40).map(p=>tileB(p,c)).join('');
+  if(ldIndex){
+   const lib=ldIndex.filter(e=>q.every(w=>e.lc.includes(w)));
+   if(lib.length)html+=`<p class="sub">Library · ${lib.length.toLocaleString()} matches</p>`+lib.slice(0,libShow).map(tileL).join('')+(lib.length>libShow?'<button class="more" data-more="1">Show more</button>':'');
+  }else if(ldOK())loadIndex().then(()=>{renderCats();renderParts()}).catch(()=>{});
+  if(!html)html='<p class="none">No parts match that search.</p>';
+ }else if(cat==='Library'){
+  if(!ldOK())html='<p class="none">The parts library works in the Brickyard website and Home Screen app, not inside Claude.</p>';
+  else if(!ldIndex){html='<p class="none">Loading the parts library…</p>';loadIndex().then(()=>{renderCats();renderParts()}).catch(()=>{el.innerHTML='<p class="none">Couldn’t load the parts library. Check your connection and try again.</p>'})}
+  else{
+   const cats=[...new Set(ldIndex.map(e=>e.c))].sort();
+   const list=libCat?ldIndex.filter(e=>e.c===libCat):ldIndex;
+   html=`<select id="libcat" aria-label="Library category"><option value="">All categories (${ldIndex.length.toLocaleString()})</option>${cats.map(k=>`<option ${k===libCat?'selected':''}>${esc2(k)}</option>`).join('')}</select>`+list.slice(0,libShow).map(tileL).join('')+(list.length>libShow?'<button class="more" data-more="1">Show more</button>':'')+libNote();
+  }
+ }else html=PARTS.filter(p=>p.cat===cat).map(p=>tileB(p,c)).join('');
+ el.innerHTML=html;
+ const sel2=$('#libcat');if(sel2)sel2.onchange=e=>{libCat=e.target.value;libShow=60;renderParts();el.scrollTop=0};
+ lazyThumbs();
+}
+let lazyIO=null;
+function lazyThumbs(){
+ if(lazyIO)lazyIO.disconnect();
+ lazyIO=new IntersectionObserver(es=>es.forEach(en=>{if(!en.isIntersecting)return;const img=en.target;lazyIO.unobserve(img);
+  ldLoad(img.dataset.lazy).then(p=>{img.src=thumb(p.id,Math.min(color,COLORS.length-1))}).catch(()=>{img.closest('button').classList.add('fail')})}),{root:$('#parts'),rootMargin:'200px'});
+ document.querySelectorAll('#parts img[data-lazy]').forEach(i=>lazyIO.observe(i));
 }
 function renderColors(){
  $('#colors').innerHTML=COLORS.map(([n,h,a],i)=>`<button data-ci="${i}" aria-pressed="${i===color}" title="${n}" aria-label="${n}"><span class="${a?'tr':''}" style="background:${h}"></span></button>`).join('');
 }
-$('#cats').onclick=e=>{const b=e.target.closest('button');if(!b)return;cat=b.dataset.c;query='';$('#q').value='';renderCats();renderParts();$('#parts').scrollTop=0};
-$('#q').oninput=e=>{query=e.target.value.trim();renderCats();renderParts()};
-$('#parts').onclick=e=>{const b=e.target.closest('button');if(!b)return;partId=b.dataset.p;setMode('build');renderParts();updGhostGeo();toast(PM[partId].name)};
+$('#cats').onclick=e=>{const b=e.target.closest('button');if(!b)return;cat=b.dataset.c;query='';libShow=60;$('#q').value='';renderCats();renderParts();$('#parts').scrollTop=0};
+$('#q').oninput=e=>{query=e.target.value.trim();libShow=60;renderCats();renderParts()};
+$('#parts').onclick=async e=>{
+ const b=e.target.closest('button');if(!b)return;
+ if(b.dataset.more){libShow+=60;renderParts();return}
+ const id=b.dataset.p;
+ if(!PM[id]){toast('Loading part…');try{await ldLoad(id)}catch(err){toast(ldOK()?'Couldn’t load that part. Check your connection.':'Library parts need the Brickyard website');return}}
+ partId=id;rot=0;setMode('build');renderParts();updGhostGeo();toast(PM[partId].name);
+};
 $('#colors').onclick=e=>{const b=e.target.closest('button');if(!b)return;color=+b.dataset.ci;renderColors();renderParts();updGhostGeo();if(mode==='select'&&sel.size)return moveSel('color');if(mode==='select'||mode==='erase')setMode('build')};
 
 function setMode(m){
@@ -830,11 +920,11 @@ $('#mnew').onclick=()=>{
 $('#mcopy').onclick=async()=>{const t=exportModel();try{await navigator.clipboard.writeText(t);toast('Copied model JSON')}catch(e){$('#mtext').value=t;$('#mtext').select();toast('Select and copy the text below')}};
 $('#mlib').onclick=e=>{
  const L=lib(),l=e.target.closest('[data-load]'),r=e.target.closest('[data-rm]');
- if(l){loadModel(L[+l.dataset.load]);$('#dMenu').close();frame(false);toast('Opened '+name)}
+ if(l){loadModelAsync(L[+l.dataset.load]).then(()=>{$('#dMenu').close();frame(false);toast('Opened '+name)})}
  if(r){L.splice(+r.dataset.rm,1);LS.set('brickyard.lib',JSON.stringify(L));renderLib()}
 };
-function importText(t){
- try{const s=loadModel(t);$('#dMenu').close();frame(false);toast(s?`Loaded, ${s} parts skipped`:'Model loaded')}
+async function importText(t){
+ try{const s=await loadModelAsync(t);$('#dMenu').close();frame(false);toast(s?`Loaded, ${s} parts skipped`:'Model loaded')}
  catch(err){toast('That isn’t a valid model file')}
 }
 $('#mimp').onclick=()=>importText($('#mtext').value);
@@ -895,10 +985,11 @@ addEventListener('keydown',e=>{
 
 /* ---------- boot ---------- */
 renderCats();renderColors();renderParts();
-try{const s=LS.get('brickyard.cur');loadModel(s?JSON.parse(s):sample())}catch(e){loadModel(sample())}
+let boot=null;try{const s=LS.get('brickyard.cur');boot=s?JSON.parse(s):sample();loadModel(boot)}catch(e){boot=null;loadModel(sample())}
+if(boot&&boot.bricks.some(a=>String(a[0]).startsWith('ld:')))loadModelAsync(boot).then(()=>{undo=[];redo=[];changed();frame(false)});
 undo=[];redo=[];changed();
 frame(false);
-window.brickyard={moveSel,setSel,get sel(){return sel},get HALF(){return HALF},PARTS,PM,loadModel,exportModel,cellsOf:b=>cellsOf(b),fits:b=>fits(b),frame,setMode,COLORS};
+window.brickyard={ldLoad,loadModelAsync,loadIndex,moveSel,setSel,get sel(){return sel},get HALF(){return HALF},PARTS,PM,loadModel,exportModel,cellsOf:b=>cellsOf(b),fits:b=>fits(b),frame,setMode,COLORS};
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
 }
 </script>
