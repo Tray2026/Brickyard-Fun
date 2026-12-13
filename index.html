@@ -624,7 +624,7 @@ let ldIndex=null,ldIndexP=null,ldLoader=null;const ldPending={};
 const ldOK=()=>!!THREE.LDrawLoader&&/^https?:$/.test(location.protocol)&&!/claudeusercontent|claude\.ai/.test(location.host);
 function loadIndex(){
  if(ldIndex)return Promise.resolve(ldIndex);
- return ldIndexP||(ldIndexP=fetch('ldraw-index.json').then(r=>{if(!r.ok)throw new Error('index');return r.json()}).then(o=>ldIndex=o.parts.map(([n,d,c])=>({n,d,c,id:'ld:'+n,lc:(n+' '+d+' '+c).toLowerCase().replace(/ x /g,'×')}))).catch(e=>{ldIndexP=null;throw e}));
+ return ldIndexP||(ldIndexP=fetch('ldraw-index.json').then(r=>{if(!r.ok)throw new Error('index');return r.json()}).then(o=>ldIndex=o.parts.map(([n,d,c,k=''])=>({n,d,c,id:'ld:'+n,lc:(n+' '+d+' '+c+' '+k).toLowerCase().replace(/ x /g,'×')}))).catch(e=>{ldIndexP=null;throw e}));
 }
 function ldRegister(id,n,desc,group){
  group.updateMatrixWorld(true);const gs=[];
