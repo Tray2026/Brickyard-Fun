@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Brickyard">
 <title>Brickyard</title>
-<meta name="claude:search" content="Brickyard is a touch-first 3D brick building studio for iPad and the web. You search or browse about 200 bricks, plates, tiles, slopes, curves, arches, wedges, round parts, windows, doors, fences, technic bricks, plants and gears, plus over 4,000 more from an open parts library from a palette, choose a colour, and tap on a studded baseplate to snap them together, then orbit, paint, move, erase and step through build instructions. It resembles digital brick design CAD tools, with a parts list, undo, and a saved model library.">
+<meta name="claude:search" content="Brickyard is a touch-first 3D brick building studio for iPad and the web. You search or browse about 200 bricks, plates, tiles, slopes, curves, arches, wedges, round parts, windows, doors, fences, technic bricks, plants and gears, plus over 4,000 more from an open parts library from a palette, choose a colour, and tap on a studded baseplate to snap them together, then orbit, paint, move, erase and step through build instructions. Parts snap to the stud grid or half-stud offsets and can be dragged into place. It resembles digital brick design CAD tools, with a parts list, undo, and a saved model library.">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" href="icons/icon-192.png">
@@ -139,6 +139,7 @@ textarea{height:90px;resize:vertical;font-size:13px;font-family:ui-monospace,mon
  <button class="tb" id="redo" title="Redo"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 000 12h3"/></svg></button>
  <button class="tb" id="rot" title="Rotate part (R)"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 12a8 8 0 11-3-6.2"/><path d="M20 4v5h-5"/></svg><span>Rotate</span></button>
  <button class="tb" id="steps" aria-pressed="false" title="Build steps"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20h5v-5h5v-5h5V5"/></svg><span>Steps</span></button>
+ <button class="tb" id="snapb" title="Snapping options"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 4v8a6 6 0 0012 0V4"/><path d="M6 8h4M14 8h4"/></svg><span>Snap</span></button>
  <button class="tb" id="photo" title="Save a picture"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg><span>Photo</span></button>
  <button class="tb" id="list" title="Parts list"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/></svg><span>Parts</span></button>
  <button class="tb" id="menu" title="Models"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h6l2 2h8v10H4z"/></svg><span>Models</span></button>
@@ -147,7 +148,7 @@ textarea{height:90px;resize:vertical;font-size:13px;font-family:ui-monospace,mon
 <main id="view">
  <canvas id="cv"></canvas>
  <div id="stat" class="float"><b id="cnt">0</b> parts · <span id="mn">Untitled</span></div>
- <div id="hint" class="float">Tap to place · drag to orbit · two fingers to pan and pinch to zoom</div>
+ <div id="hint" class="float">Tap to place · drag to orbit · two fingers to pan and pinch to zoom · press and hold a part to drag it</div>
  <div id="camb" class="float">
   <button class="tb" id="fit" title="Frame model"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
   <button class="tb" id="top" title="Top view"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="5" width="14" height="14" rx="2"/><circle cx="12" cy="12" r="2"/></svg></button>
@@ -206,6 +207,10 @@ textarea{height:90px;resize:vertical;font-size:13px;font-family:ui-monospace,mon
 <dialog id="dList">
  <div class="dh"><h2 id="lt">Parts list</h2><button class="tb" data-close>✕</button></div>
  <div class="db"><div class="bom" id="bom"></div></div>
+</dialog>
+<dialog id="dSnap">
+ <div class="dh"><h2>Snapping</h2><button class="tb" data-close>✕</button></div>
+ <div class="db" id="snapopts"></div>
 </dialog>
 <dialog id="dPhoto">
  <div class="dh"><h2>Picture</h2><button class="tb" data-close>✕</button></div>
@@ -507,28 +512,42 @@ const meshes=new Map(),occ=new Map();
 let undo=[],redo=[];
 let mode='build',partId='brick2x4',color=4,rot=0,sel=new Set(),multi=false,stepMode=false;
 const byId=id=>bricks.find(b=>b.id===id);
+const SNAP0={grid:1,stack:true,step:1,overlap:false,hold:true};
+let snap={...SNAP0};
+try{Object.assign(snap,JSON.parse(localStorage.getItem('brickyard.snap')||'{}'))}catch(e){}
+const saveSnap=()=>{try{localStorage.setItem('brickyard.snap',JSON.stringify(snap))}catch(e){}};
+const G=()=>snap.grid,snapV=v=>Math.round(v/G())*G(),floorG=v=>Math.floor(v/G()+1e-9)*G();
 function cellsOf(b){
- return rotCells(PM[b.p],b.r).map(([x,k,z])=>(b.x+x)+','+(b.y+k)+','+(b.z+z));
+ const o=[];
+ for(const [x,k,z] of rotCells(PM[b.p],b.r)){const X=Math.round(2*(b.x+x)),Z=Math.round(2*(b.z+z)),Y=b.y+k;o.push(X+','+Y+','+Z,(X+1)+','+Y+','+Z,X+','+Y+','+(Z+1),(X+1)+','+Y+','+(Z+1))}
+ return o;
 }
 function fits(b,ign){
  const ig=ign instanceof Set?ign:new Set(ign?[ign]:[]);
  const p=PM[b.p],[W,D]=dims(p,b.r);
  if(b.x<-HALF||b.z<-HALF||b.x+W>HALF||b.z+D>HALF||b.y<0||b.y+p.h>MAXY)return false;
- return cellsOf(b).every(k=>{const v=occ.get(k);return !v||ig.has(v)});
+ if(snap.overlap)return true;
+ return cellsOf(b).every(k=>{const v=occ.get(k);if(!v)return true;for(const id of v)if(!ig.has(id))return false;return true});
+}
+function settle(b,ign){
+ if(fits(b,ign)||!snap.stack)return b;
+ const p=PM[b.p];
+ for(let y=b.y+1;y+p.h<=MAXY;y++){const t={...b,y};if(fits(t,ign))return t}
+ return b;
 }
 function place(m,b){
  const p=PM[b.p],[W,D]=dims(p,b.r);
  m.position.set(b.x+W/2,b.y*U,b.z+D/2);m.rotation.y=b.r*Math.PI/2;
 }
 function addB(b,i){
- bricks.splice(i,0,b);cellsOf(b).forEach(k=>occ.set(k,b.id));
+ bricks.splice(i,0,b);cellsOf(b).forEach(k=>{let v=occ.get(k);if(!v)occ.set(k,v=new Set());v.add(b.id)});
  const m=new THREE.Mesh(geo(b.p),mat(b.c));m.castShadow=m.receiveShadow=!COLORS[b.c][2];
  m.userData.id=b.id;const xg=xgeo(b.p);
  if(xg){const c=new THREE.Mesh(xg,mat(PM[b.p].xc));c.userData.id=b.id;c.castShadow=!COLORS[PM[b.p].xc][2];m.add(c)}place(m,b);scene.add(m);meshes.set(b.id,m);
 }
 function delB(id){
  const i=bricks.findIndex(b=>b.id===id);if(i<0)return;
- const b=bricks[i];bricks.splice(i,1);cellsOf(b).forEach(k=>{if(occ.get(k)===id)occ.delete(k)});
+ const b=bricks[i];bricks.splice(i,1);cellsOf(b).forEach(k=>{const v=occ.get(k);if(v){v.delete(id);if(!v.size)occ.delete(k)}});
  scene.remove(meshes.get(id));meshes.delete(id);
 }
 function apply(op){
@@ -558,8 +577,9 @@ function loadModel(data,keepUndo){
  o.bricks.forEach(a=>{
   if(!Array.isArray(a)){skipped++;return}
   const [p,c,x,y,z,r]=a;
-  if(typeof p==='string'&&p.startsWith('ld:')&&!PM[p]&&COLORS[c]&&[x,y,z,r].every(Number.isInteger)){missingRows.push([p,c,x,y,z,r]);return}
-  if(!PM[p]||!COLORS[c]||![x,y,z,r].every(Number.isInteger)){skipped++;return}
+  const okP=()=>[x*2,y,z*2,r].every(Number.isInteger);
+  if(typeof p==='string'&&p.startsWith('ld:')&&!PM[p]&&COLORS[c]&&okP()){missingRows.push([p,c,x,y,z,r]);return}
+  if(!PM[p]||!COLORS[c]||!okP()){skipped++;return}
   const b=mk(p,c,x,y,z,((r%4)+4)%4);
   if(fits(b))addB(b,bricks.length);else skipped++;
  });
@@ -719,7 +739,7 @@ $('#colors').onclick=e=>{const b=e.target.closest('button');if(!b)return;color=+
 function setMode(m){
  mode=m;document.querySelectorAll('#modes button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.m===m));
  ghost.visible=false;if(m!=='select')setSel(null);refreshSel();dirty=true;
- $('#hint').textContent={build:'Tap to place · drag to orbit · two fingers to pan and pinch to zoom',select:'Tap a part to select it. Turn on Add more to pick several, or tap All.',paint:'Tap parts to paint them the current colour',erase:'Tap parts to remove them'}[m];
+ $('#hint').textContent={build:`Tap to place · drag to orbit · two fingers to pan and pinch to zoom${snap.hold?' · press and hold a part to drag it':''}`,select:'Tap a part to select it, or drag it to move it. Add more picks several.',paint:'Tap parts to paint them the current colour',erase:'Tap parts to remove them'}[m];
 }
 $('#modes').onclick=e=>{const b=e.target.closest('button');if(b){if(stepMode)toggleSteps();setMode(b.dataset.m)}};
 
@@ -736,21 +756,21 @@ function hitAt(cx,cy){
  ray.setFromCamera(ndc,camera);
  return ray.intersectObjects([base,...meshes.values()],true)[0];
 }
-function target(h){
- const p=PM[partId],[W,D]=dims(p,rot);
+function target(h,pid=partId,r=rot,ign){
+ const p=PM[pid],[W,D]=dims(p,r);
  const n=h.face.normal.clone().transformDirection(h.object.matrixWorld);
  const q=h.point.clone().addScaledVector(n,.01);
- let y,x=Math.round(q.x-W/2),z=Math.round(q.z-D/2);
+ let y,x=snapV(q.x-W/2),z=snapV(q.z-D/2);
  if(h.object===base)y=0;
  else{
   const b=byId(h.object.userData.id),top=b.y+PM[b.p].h;
   if(n.y>.5||h.point.y>top*U-.02)y=top;
   else if(n.y<-.5)y=b.y-p.h;
   else{y=b.y;
-   if(Math.abs(n.x)>Math.abs(n.z))x=n.x>0?Math.floor(q.x):Math.floor(q.x)+1-W;
-   else z=n.z>0?Math.floor(q.z):Math.floor(q.z)+1-D;}
+   if(Math.abs(n.x)>Math.abs(n.z))x=n.x>0?floorG(q.x):floorG(q.x)+G()-W;
+   else z=n.z>0?floorG(q.z):floorG(q.z)+G()-D;}
  }
- return mk(partId,color,x,y,z,rot);
+ return settle({id:0,p:pid,c:color,x,y,z,r},ign);
 }
 function showGhost(b){
  if(!b){if(ghost.visible){ghost.visible=false;dirty=true}return}
@@ -761,17 +781,64 @@ let lastHover=null;
 function hover(cx,cy){
  if(mode!=='build'||stepMode)return showGhost(null);
  const h=hitAt(cx,cy);lastHover=[cx,cy];
- if(!h)return showGhost(null);const b=target(h);nid--;showGhost(b);
+ if(!h)return showGhost(null);showGhost(target(h));
 }
 
-/* ---------- pointer / tap ---------- */
-const downs=new Set();let tap=null;
-cv.addEventListener('pointerdown',e=>{downs.add(e.pointerId);tap=downs.size===1?{x:e.clientX,y:e.clientY,t:performance.now(),id:e.pointerId}:null});
+/* ---------- pointer / tap / drag ---------- */
+const downs=new Set();let tap=null,press=null,drag=null,holdT=null;
+const badMat=new THREE.MeshStandardMaterial({color:'#ff2a2a',transparent:true,opacity:.55,depthWrite:false});
+function brickAt(cx,cy){const h=hitAt(cx,cy);return h&&h.object!==base?h.object.userData.id:null}
+function startDrag(id,cx,cy){
+ if(mode==='select'){if(!sel.has(id))setSel(multi?[...sel,id]:[id])}
+ const ids=mode==='select'?[...sel]:[id];
+ const g=bricks.map((b,i)=>({b,i})).filter(e=>ids.includes(e.b.id));if(!g.length)return;
+ const anchor=g.find(e=>e.b.id===id)||g[0];
+ drag={id,g,anchor:anchor.b,ign:new Set(ids),objs:[base,...[...meshes].filter(([k])=>!ids.includes(k)).map(([,m])=>m)],nb:g.map(e=>e.b),ok:true,moved:false,mats:g.map(e=>meshes.get(e.b.id).material)};
+ controls.enabled=false;tap=null;showGhost(null);
+ toast(g.length>1?`Moving ${g.length} parts`:'Moving '+PM[anchor.b.p].name);
+}
+function dragTo(cx,cy){
+ const r=cv.getBoundingClientRect();ndc.set((cx-r.left)/r.width*2-1,-(cy-r.top)/r.height*2+1);
+ ray.setFromCamera(ndc,camera);const h=ray.intersectObjects(drag.objs,true)[0];if(!h)return;
+ const a=drag.anchor,t=target(h,a.p,a.r,drag.ign);
+ let dx=t.x-a.x,dy=t.y-a.y,dz=t.z-a.z;
+ let nb=drag.g.map(({b})=>({...b,x:b.x+dx,y:b.y+dy,z:b.z+dz}));
+ let ok=nb.every(n=>fits(n,drag.ign));
+ if(!ok&&snap.stack)for(let k=1;k<60&&!ok;k++){const t2=nb.map(n=>({...n,y:n.y+k}));if(t2.every(n=>fits(n,drag.ign))){nb=t2;ok=true}}
+ drag.nb=nb;drag.ok=ok;drag.moved=nb.some((n,i)=>n.x!==drag.g[i].b.x||n.y!==drag.g[i].b.y||n.z!==drag.g[i].b.z);
+ nb.forEach((n,i)=>{const m=meshes.get(n.id);place(m,n);m.material=ok?drag.mats[i]:badMat});
+ selG.children.forEach(c=>c.update());dirty=true;
+}
+function endDrag(commit){
+ const d=drag;drag=null;controls.enabled=true;
+ d.g.forEach(({b},i)=>{const m=meshes.get(b.id);m.material=d.mats[i];place(m,b)});
+ if(commit&&d.ok&&d.moved)run({del:d.g,add:d.g.map(({i},k)=>({b:d.nb[k],i}))});
+ else{if(commit&&!d.ok)toast('Can’t put it there');refreshSel()}
+ dirty=true;
+}
+cv.addEventListener('pointerdown',e=>{
+ downs.add(e.pointerId);
+ if(drag&&downs.size>1){endDrag(false);return}
+ tap=downs.size===1?{x:e.clientX,y:e.clientY,t:performance.now(),id:e.pointerId}:null;
+ clearTimeout(holdT);press=null;
+ if(downs.size!==1||stepMode)return;
+ const id=(mode==='select'||(mode==='build'&&snap.hold))?brickAt(e.clientX,e.clientY):null;
+ if(!id)return;
+ press={id,x:e.clientX,y:e.clientY,pid:e.pointerId};
+ if(mode==='select')controls.enabled=false;
+ else holdT=setTimeout(()=>{if(press&&tap){startDrag(press.id,press.x,press.y);press=null}},450);
+});
 cv.addEventListener('pointermove',e=>{
- if(tap&&e.pointerId===tap.id&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>9)tap=null;
+ if(drag){dragTo(e.clientX,e.clientY);return}
+ const far=tap&&e.pointerId===tap.id&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>9;
+ if(press&&far){if(mode==='select'){startDrag(press.id,e.clientX,e.clientY);dragTo(e.clientX,e.clientY)}else clearTimeout(holdT);press=null}
+ if(far)tap=null;
  if(e.pointerType!=='touch'&&!downs.size)hover(e.clientX,e.clientY);
 });
 const up=e=>{
+ clearTimeout(holdT);
+ if(drag){endDrag(e.type==='pointerup');downs.delete(e.pointerId);tap=null;press=null;return}
+ if(press&&mode==='select')controls.enabled=true;press=null;
  if(tap&&e.pointerId===tap.id&&e.type==='pointerup'&&performance.now()-tap.t<600)onTap(e.clientX,e.clientY,e.pointerType,e.shiftKey);
  downs.delete(e.pointerId);if(!downs.size||e.pointerId===tap?.id)tap=null;
 };
@@ -784,9 +851,9 @@ function onTap(cx,cy,pt,shift){
  const h=hitAt(cx,cy);
  const id=h&&h.object!==base?h.object.userData.id:null;
  if(mode==='build'){
-  if(!h)return;const b=target(h);
+  if(!h)return;const b={...target(h),id:nid++};
   if(fits(b)){run({del:[],add:[{b,i:bricks.length}]});if(pt==='touch')showGhost(null);else hover(cx,cy)}
-  else{nid--;toast('That spot is taken');if(pt==='touch'){showGhost(b);setTimeout(()=>showGhost(null),600)}}
+  else{toast(snap.overlap?'That spot is off the baseplate':'That spot is taken');if(pt==='touch'){showGhost(b);setTimeout(()=>showGhost(null),600)}}
  }else if(mode==='select'){
   if(!id){if(!multi&&!shift)setSel(null)}
   else if(multi||shift){const s2=new Set(sel);s2.has(id)?s2.delete(id):s2.add(id);setSel([...s2])}
@@ -840,14 +907,14 @@ function moveSel(a){
   toast('No room to copy');return;
  }
  const {f,r}=camAxes();let fn;
- const sh=(dx,dy,dz)=>b=>({...b,x:b.x+dx,y:b.y+dy,z:b.z+dz});
- if(a==='up')fn=sh(0,1,0);else if(a==='down')fn=sh(0,-1,0);
+ const g0=G(),st=snap.step;const sh=(dx,dy,dz)=>b=>({...b,x:b.x+dx*g0,y:b.y+dy,z:b.z+dz*g0});
+ if(a==='up')fn=sh(0,st,0);else if(a==='down')fn=sh(0,-st,0);
  else if(a==='f')fn=sh(f[0],0,f[1]);else if(a==='b')fn=sh(-f[0],0,-f[1]);
  else if(a==='r')fn=sh(r[0],0,r[1]);else if(a==='l')fn=sh(-r[0],0,-r[1]);
  else if(a==='rot'){
   if(g.length===1)fn=b=>{const p=PM[b.p],[W,D]=dims(p,b.r),nr=(b.r+1)%4,[W2,D2]=dims(p,nr);return{...b,r:nr,x:b.x+Math.floor((W-W2)/2),z:b.z+Math.floor((D-D2)/2)}};
   else{const key=[...sel].sort().join(',')+'@'+undo.length;
-   if(!lastRot||lastRot.key!==key)lastRot={cx:Math.round((bx.x0+bx.x1)/2),cz:Math.round((bx.z0+bx.z1)/2)};
+   if(!lastRot||lastRot.key!==key)lastRot={cx:snapV((bx.x0+bx.x1)/2),cz:snapV((bx.z0+bx.z1)/2)};
    const {cx,cz}=lastRot;lastRot.key=[...sel].sort().join(',')+'@'+(undo.length+1);
    fn=b=>{const [W]=dims(PM[b.p],b.r);return{...b,r:(b.r+1)%4,x:cx-cz+b.z,z:cz+cx-b.x-W}}}
  }
@@ -938,6 +1005,23 @@ $('#list').onclick=()=>{
  $('#dList').showModal();
 };
 
+/* ---------- snapping options ---------- */
+const SNAPUI=[
+ ['grid','Grid',[[1,'Full stud'],[.5,'Half stud']],'Half stud lets parts sit offset by half a stud, like on a jumper plate.'],
+ ['stack','When a spot is taken',[[true,'Stack on top'],[false,'Show as blocked']],'Stack on top lifts the part onto whatever is already there.'],
+ ['step','Up and Down move by',[[1,'1 plate'],[3,'1 brick']],''],
+ ['overlap','Parts can overlap',[[false,'No'],[true,'Yes']],'Turn on to push odd-shaped library parts into each other.'],
+ ['hold','Drag in Build mode',[[true,'Press and hold'],[false,'Off']],'In Select mode you can always drag a part. Dragging a selected part moves the whole selection.']
+];
+function renderSnap(){
+ $('#snapopts').innerHTML=SNAPUI.map(([k,l,opts,n])=>`<h4>${l}</h4><div class="row">${opts.map(([v,t])=>`<button class="btn" data-sk="${k}" data-sv='${JSON.stringify(v)}' aria-pressed="${snap[k]===v}">${t}</button>`).join('')}</div>${n?`<p class="note">${n}</p>`:''}`).join('')+'<div class="row" style="margin-top:18px"><button class="btn" id="snapreset">Reset to defaults</button></div>';
+}
+$('#snapb').onclick=()=>{renderSnap();$('#dSnap').showModal()};
+$('#snapopts').onclick=e=>{
+ if(e.target.id==='snapreset'){snap={...SNAP0};saveSnap();renderSnap();toast('Snapping reset');return}
+ const b=e.target.closest('[data-sk]');if(!b)return;snap[b.dataset.sk]=JSON.parse(b.dataset.sv);saveSnap();renderSnap();setMode(mode);
+};
+
 /* ---------- photo ---------- */
 let photoBlob=null;
 $('#photo').onclick=()=>{
@@ -989,7 +1073,7 @@ let boot=null;try{const s=LS.get('brickyard.cur');boot=s?JSON.parse(s):sample();
 if(boot&&boot.bricks.some(a=>String(a[0]).startsWith('ld:')))loadModelAsync(boot).then(()=>{undo=[];redo=[];changed();frame(false)});
 undo=[];redo=[];changed();
 frame(false);
-window.brickyard={ldLoad,loadModelAsync,loadIndex,moveSel,setSel,get sel(){return sel},get HALF(){return HALF},PARTS,PM,loadModel,exportModel,cellsOf:b=>cellsOf(b),fits:b=>fits(b),frame,setMode,COLORS};
+window.brickyard={bricks:()=>bricks,screenOf:id=>{const m=meshes.get(id),v=new THREE.Vector3();new THREE.Box3().setFromObject(m).getCenter(v);v.y=m.position.y+PM[byId(id).p].h*U;v.project(camera);const r=cv.getBoundingClientRect();return[r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]},get snap(){return snap},setSnap(o){Object.assign(snap,o)},ldLoad,loadModelAsync,loadIndex,moveSel,setSel,get sel(){return sel},get HALF(){return HALF},PARTS,PM,loadModel,exportModel,cellsOf:b=>cellsOf(b),fits:b=>fits(b),frame,setMode,COLORS};
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
 }
 </script>
