@@ -18,7 +18,7 @@ for r in csv.DictReader(op('colors')):
     if r['rgb'] and int(r['id'])>=0:col[r['id']]=nearest('#'+r['rgb'],r['is_trans'] in ('t','True','true'))
 alt=collections.defaultdict(set)
 for r in csv.DictReader(op('part_relationships')):
-    if r['rel_type'] in ('M','A','T'):alt[r['child_part_num']].add(r['parent_part_num']);alt[r['parent_part_num']].add(r['child_part_num'])
+    if r['rel_type'] in ('M','A'):alt[r['child_part_num']].add(r['parent_part_num']);alt[r['parent_part_num']].add(r['child_part_num'])
 def resolve(pn):
     if pn in idx:return pn
     for a in sorted(alt.get(pn,())):
@@ -29,8 +29,12 @@ def resolve(pn):
         if base+s in idx:return base+s
     return None
 E={};miss=0
+import re
+printed=re.compile(r'(pr|pat|pb)\d|[a-z]\d+h\d|c\d{2}$')
 for r in csv.DictReader(op('elements')):
-    p=resolve(r['part_num']);c=col.get(r['color_id'])
+    pn=r['part_num']
+    if printed.search(pn):miss+=1;continue
+    p=resolve(pn) or (resolve(r['design_id']) if r.get('design_id') else None);c=col.get(r['color_id'])
     if p is None or c is None:miss+=1;continue
     E[r['element_id']]=[p,c]
 json.dump({'v':1,'source':'Rebrickable element data, mapped to LDraw part numbers','e':E},open(out,'w'),separators=(',',':'))
