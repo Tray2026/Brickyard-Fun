@@ -686,16 +686,27 @@ let cat='Bricks',query='';
 function renderCats(){
  $('#cats').innerHTML=CATS.map(c=>`<button data-c="${c}" aria-pressed="${!query&&c===cat}">${c} <small>${c==='Library'?(ldIndex?ldIndex.length.toLocaleString():'4,000+'):PARTS.filter(p=>p.cat===c).length}</small></button>`).join('');
 }
-let libCat='',libShow=60;
+let libCat='',libShow=60,elMap=null,elP=null;
+function loadElements(){
+ if(elMap)return Promise.resolve(elMap);
+ return elP||(elP=fetch('elements.json').then(r=>{if(!r.ok)throw new Error('elements');return r.json()}).then(o=>elMap=o.e).catch(e=>{elP=null;throw e}));
+}
 const esc2=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const tileB=(p,c)=>`<button data-p="${p.id}" aria-pressed="${p.id===partId}" title="${esc2(p.name)}"><img alt="" src="${thumb(p.id,c)}">${esc2(p.name)}</button>`;
-const tileL=e=>PM[e.id]?tileB(PM[e.id],Math.min(color,COLORS.length-1)):`<button data-p="${e.id}" aria-pressed="${e.id===partId}" title="${esc2(e.d)}"><img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" data-lazy="${e.id}">${esc2(e.d)}<small>${esc2(e.n)}</small></button>`;
+const tileL=(e,col)=>PM[e.id]?tileB(PM[e.id],col??Math.min(color,COLORS.length-1)).replace('<button ',col!=null?`<button data-col="${col}" `:'<button '):`<button data-p="${e.id}"${col!=null?` data-col="${col}"`:''} aria-pressed="${e.id===partId}" title="${esc2(e.d)}"><img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" data-lazy="${e.id}">${esc2(e.d)}<small>${esc2(e.n)}</small></button>`;
 const libNote=()=>`<p class="none">Library parts come from the <a href="https://www.ldraw.org" target="_blank" rel="noopener">LDraw parts library</a> (CC BY 2.0). Each one downloads the first time you use it.</p>`;
 function renderParts(){
  const c=Math.min(color,COLORS.length-1),el=$('#parts');
  const q=query.toLowerCase().replace(/(\d)\s*x\s*(?=\d)/g,'$1×').split(/\s+/).filter(Boolean);
  let html='';
- if(q.length){
+ const eq=/^\d{5,8}$/.test(query.trim())?query.trim():null;
+ if(eq&&ldOK()&&!(elMap&&ldIndex)){
+  html='<p class="none">Looking up element '+eq+'…</p>';
+  Promise.all([loadElements(),loadIndex()]).then(()=>{if(query.trim()===eq)renderParts()}).catch(()=>{if(query.trim()===eq){elMap=elMap||{};renderParts()}});
+ }else if(eq&&elMap&&elMap[eq]&&ldIndex&&ldIndex.find(x=>x.n===elMap[eq][0])){
+  const [pn,ci]=elMap[eq],e=ldIndex.find(x=>x.n===pn);
+  html=`<p class="sub">Element ${esc2(eq)} · ${esc2(COLORS[ci][0])} ${esc2(e.d)}</p>`+tileL(e,ci)+'<p class="none">Tapping it also picks the matching colour.</p>';
+ }else if(q.length){
   html=PARTS.filter(p=>q.every(w=>(p.name+' '+p.cat).toLowerCase().includes(w))).slice(0,40).map(p=>tileB(p,c)).join('');
   if(ldIndex){
    const lib=ldIndex.filter(e=>q.every(w=>e.lc.includes(w)));
@@ -731,6 +742,7 @@ $('#parts').onclick=async e=>{
  const b=e.target.closest('button');if(!b)return;
  if(b.dataset.more){libShow+=60;renderParts();return}
  const id=b.dataset.p;
+ if(b.dataset.col!=null&&COLORS[+b.dataset.col]){color=+b.dataset.col;renderColors()}
  if(!PM[id]){toast('Loading part…');try{await ldLoad(id)}catch(err){toast(ldOK()?'Couldn’t load that part. Check your connection.':'Library parts need the Brickyard website');return}}
  partId=id;rot=0;setMode('build');renderParts();updGhostGeo();toast(PM[partId].name);
 };
