@@ -123,6 +123,19 @@ export function buildWall(M, w) {
     for (let k = 1; k < N; k++) { cap(k, less(strips[k - 1], strips[k]), 1); cap(k, less(strips[k], strips[k - 1]), -1); }
   }
 
+  if (w.wrap) for (const [k, how, dir, list] of [[0, foot.a, -1, strips[0]], [N, foot.b, 1, strips[N - 1]]]) {
+    if (how !== 'free') continue;
+    M.kind = SEAM;
+    const s1 = at(k, w.l), s2 = at(k, -w.r), t = 0.003 * dir;
+    for (const [b, u] of list) {
+      const z1 = Z(u, s1, w.l), z2 = Z(u, s2, -w.r), c = [P(s1, w.l, b), P(s2, -w.r, b), P(s2, -w.r, z2), P(s1, w.l, z1)], o = [P(s1 + t, w.l, b), P(s2 + t, -w.r, b), P(s2 + t, -w.r, z2), P(s1 + t, w.l, z1)];
+      const f = q => M.face(dir < 0 ? q : q.slice().reverse(), w.wrap);
+      f(o); f(c.slice().reverse());
+      for (let i = 0; i < 4; i++) { const j = (i + 1) % 4; f([o[j], o[i], c[i], c[j]]); }
+    }
+    M.kind = OUTER;
+  }
+
   // Lines, left out where a joined wall carries on flush.
   const flat = !w.breaks?.length;
   const near = w.near || [], flushT = flat ? near.filter(f => Math.abs(f.z1 - w.z1) < 1e-3) : [], flushB = near.filter(f => Math.abs(f.z0 - z0) < 1e-3);

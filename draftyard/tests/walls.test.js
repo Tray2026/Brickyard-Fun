@@ -104,3 +104,9 @@ test('the building outline runs along outer faces and ignores stubs', () => {
   const o = outlines(network(w, [], { prune: true }));
   assert.equal(o.length, 1); near(area(o[0]), 6.2 * 4.2);
 });
+
+test('a curtain wall stops at the faces of solid walls', () => {
+  const f = solveJoins([{ id: 1, a: [0, 0], b: [5, 0], l: 0.15, r: 0.15, z0: 0, z1: 3 }, { id: 2, a: [0, 0], b: [0, 4], l: 0.05, r: 0.05, z0: 0, z1: 3, soft: true }]);
+  assert.ok(Math.abs(f.get(2).La[1] - 0.15) < 1e-6 && Math.abs(f.get(2).Ra[1] - 0.15) < 1e-6);
+  assert.ok(Math.abs(f.get(1).La[0] + 0.05) < 1e-6 && Math.abs(f.get(1).Ra[0] + 0.05) < 1e-6);
+});

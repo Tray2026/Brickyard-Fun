@@ -5,6 +5,8 @@ import { seed, typeNamed } from '../js/catalog.js';
 import { Model } from '../js/model.js';
 import { slice, unseamed } from '../js/cut.js';
 import { near } from './build.test.js';
+import { UNCUT, categoryOf } from '../js/catalog.js';
+import { sampleHouse } from '../js/sample.js';
 
 function start() {
   const d = new Doc(); seed(d);
@@ -67,12 +69,25 @@ test('a stair cuts the floor it rises to', () => {
 
 test('plan cut: thick outside, thin between layers, no seams', () => {
   const { d, T, wall } = start(), t = T('wall', 'Exterior – Brick'), c = [[0, 0], [6, 0], [6, 4], [0, 4]], w = c.map((p, i) => wall(p, c[(i + 1) % 4], { type: t, loc: 'center' })), m = (d.flush(), new Model(d));
-  let thick = 0, thin = 0;
+  let thick = 0, thin = 0, caps = 0;
+  const capArea = c => { let s = 0; for (let i = 0; i < c.tri.length; i += 3) { const [a, b, d] = [0, 1, 2].map(k => c.tri[i + k] * 3), p = c.pos; s += ((p[b] - p[a]) * (p[d + 1] - p[a + 1]) - (p[b + 1] - p[a + 1]) * (p[d] - p[a])) / 2; } return s; };
   const L = r => { let s = 0; for (let i = 0; i < r.length; i += 6) s += Math.hypot(r[i + 3] - r[i], r[i + 4] - r[i + 1]); return s; };
-  for (const id of w) { const o = slice(m.geo.get(id), [0, 0, 1], 1.2, { thick: [], thin: [], skip: 1 }); thick += L(unseamed(o.thick, m.near.get(id))); thin += L(o.thin); }
+  for (const id of w) { const o = slice(m.geo.get(id), [0, 0, 1], 1.2, [1, 0, 0], [0, 1, 0], 1); caps += o.caps.reduce((s, c) => s + capArea(c), 0); thick += L(unseamed(o.thick, m.near.get(id))); thin += L(o.thin); }
   const T0 = 0.315; near(thick, 2 * (6 + T0 + 4 + T0) + 2 * (6 - T0 + 4 - T0), 0.02);
   // Three boundaries inside, each its own ring, and each drawn from both sides.
   let want = 0; for (const o of [0.102, 0.202, 0.302]) { const k = o - T0 / 2; want += 2 * (6 + 2 * k + 4 + 2 * k); } near(thin, want * 2, 0.02);
+  near(caps, (6 + T0) * (4 + T0) - (6 - T0) * (4 - T0), 1e-3);
+});
+
+test('every solid in the sample closes where it is cut', () => {
+  const d = new Doc(); sampleHouse(d); d.flush();
+  const m = new Model(d), open = [];
+  for (const [id, g] of m.geo) {
+    const e = d.get(id); if (g.room || UNCUT.has(categoryOf(e, d))) continue;
+    for (const [n, R, U, cs] of [[[0, 0, 1], [1, 0, 0], [0, 1, 0], [0.4, 1.2, 4.2, 7]], [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1.7, 5.7, 9.3]], [[0, 1, 0], [1, 0, 0], [0, 0, 1], [0, 2.85, 6.6]]])
+      for (const c of cs) if (!slice(g, n, c, R, U).caps) open.push(e.cat + ' ' + (d.typeOf(e).name || '') + ' at ' + n + '=' + c);
+  }
+  assert.deepEqual(open, []);
 });
 
 test('every kind of element builds', () => {

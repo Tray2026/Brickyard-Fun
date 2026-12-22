@@ -63,7 +63,7 @@ export class Model {
     return { l: t / 2, r: t / 2 };
   }
   topOf(e) { const z0 = this.z(e); return e.top && this.doc.get(e.top) ? Math.max(z0 + 0.05, this.doc.z(e.top) + (e.topOff || 0)) : z0 + (e.h || 3); }
-  wallLine(w) { return { id: w.id, a: w.a, b: w.b, ...this.sides(w), z0: this.z(w), z1: this.topOf(w), bent: !!(w.attach && this.doc.get(w.attach)) }; }
+  wallLine(w) { return { id: w.id, a: w.a, b: w.b, ...this.sides(w), z0: this.z(w), z1: this.topOf(w), bent: !!(w.attach && this.doc.get(w.attach)), soft: this.doc.typeOf(w).kind === 'curtain' }; }
 
   roofOf(e) {
     const key = this.uid(e) + '|' + this.uid(this.doc.typeOf(e)) + '|' + r4(this.z(e)), old = this.shapes.get(e.id);
@@ -211,7 +211,7 @@ export class Model {
         }
         let layers = e.thick ? [{ m: P(t.layers?.[0]?.m), t: e.thick }] : this.layers(t);
         if (e.flip) layers = layers.reverse();
-        buildWall(M, { a: e.a, d, l: line.l, r: line.r, foot, layers, openings, z0: foot.z0, z1: foot.z1, top, breaks, near: this.near.get(e.id) });
+        buildWall(M, { a: e.a, d, l: line.l, r: line.r, foot, layers, openings, z0: foot.z0, z1: foot.z1, top, breaks, near: this.near.get(e.id), wrap: layers.length > 1 && (e.flip ? layers[layers.length - 1].m : layers[0].m) });
         break;
       }
       case 'door': case 'window': case 'opening': {
@@ -222,7 +222,7 @@ export class Model {
         if (e.cat === 'door') buildDoor(M, size, p.T, P); else if (e.cat === 'window') buildWindow(M, size, p.T, P); else buildOpening(M, size, p.T);
         break;
       }
-      case 'floor': buildSlab(M, { poly: e.poly, holes: [...(e.holes || []), ...this.wells(e)], z: this.z(e), layers: this.layers(t) }); break;
+      case 'floor': buildSlab(M, { poly: e.poly, holes: [...(e.holes || []), ...this.wells(e)], z: this.z(e), layers: this.layers(t), trim: P((t.layers?.find(y => y.role === 'structure') || t.layers?.[0])?.m) }); break;
       case 'ceiling': {
         const th = this.thickness(t), z = this.z(e);
         buildSlab(M, { poly: e.poly, holes: e.holes, z: z + th, layers: this.layers(t) });
@@ -251,12 +251,12 @@ export class Model {
 
   /** An imported element keeps the mesh it came with, moved and turned if need be. */
   imported(e) {
-    const { b, p, t, r } = e.mesh, blob = this.doc.blobs.get(b);
+    const { b, p, t, r, m } = e.mesh, blob = this.doc.blobs.get(b);
     if (!blob) return null;
     const parts = [], box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
-    const c = Math.cos(r || 0), s = Math.sin(r || 0), move = t || r ? src => { const o = new Float32Array(src.length), [tx, ty, tz] = t || [0, 0, 0]; for (let i = 0; i < src.length; i += 3) { const x = src[i], y = src[i + 1]; o[i] = x * c - y * s + tx; o[i + 1] = x * s + y * c + ty; o[i + 2] = src[i + 2] + tz; } return o; } : src => src;
+    const c = Math.cos(r || 0), s = Math.sin(r || 0), move = t || r || m ? src => { const o = new Float32Array(src.length), [tx, ty, tz] = t || [0, 0, 0]; for (let i = 0; i < src.length; i += 3) { const x = m ? -src[i] : src[i], y = src[i + 1]; o[i] = x * c - y * s + tx; o[i + 1] = x * s + y * c + ty; o[i + 2] = src[i + 2] + tz; } return o; } : src => src;
     for (const [v0, vn, i0, n, rgb, e0, en] of p) {
-      const pos = move(blob.pos.subarray(v0 * 3, (v0 + vn) * 3)), idx = blob.idx.subarray(i0, i0 + n), clear = rgb >>> 24 < 250;
+      const pos = move(blob.pos.subarray(v0 * 3, (v0 + vn) * 3)), idx = m ? turnOver(blob.idx.subarray(i0, i0 + n)) : blob.idx.subarray(i0, i0 + n), clear = rgb >>> 24 < 250;
       for (let i = 0; i < pos.length; i++) { const k = i % 3, v = pos[i]; if (v < box[k]) box[k] = v; if (v > box[k + 3]) box[k + 3] = v; }
       parts.push({ pos, col: rgb, fl: 0, idx: clear ? NONE : idx, tk: null, glass: clear ? idx : NONE, edge: move(blob.edge.subarray(e0 * 3, (e0 + en) * 3)), ef: 0 });
     }
@@ -277,8 +277,11 @@ export class Model {
   regionOf(e) { return e.poly && e.mesh ? { poly: e.poly, holes: e.holes || [], area: Math.abs(area(e.poly)), perimeter: perimeter(e.poly) } : regionAt(e.at, this.net(e.level)) || (e.poly ? { poly: ccw(e.poly), holes: [], area: Math.abs(area(e.poly)), perimeter: perimeter(e.poly) } : null); }
   regionAt(p, level) { return regionAt(p, this.net(level)); }
   regionsOn(level) { return regions(this.net(level)); }
-  /** The building's outlines on a level, to the outside faces of its walls or their core. */
-  outlinesOn(level) { return outlines(network(this.wallsAt(level), [], { prune: true })); }
+  /** The building's outlines on a level, to the outside faces of its walls, or along their middles. */
+  outlinesOn(level, where = 'outside') {
+    const walls = this.wallsAt(level).map(w => { const k = (w.l - w.r) / 2, n = left(unit(sub(w.b, w.a))); return where === 'centre' ? { ...w, a: mad(w.a, n, k), b: mad(w.b, n, k), l: 0, r: 0 } : w; });
+    return outlines(network(walls, [], { prune: true }));
+  }
   roomAt(p, level) { return this.doc.of('room').find(r => r.level === level && this.regions.get(r.id) && inside(p, this.regions.get(r.id).poly)); }
 
   // ---- Measuring ----
@@ -295,7 +298,7 @@ export class Model {
     switch (e.cat) {
       case 'wall': { f.length = dist(e.a, e.b); f.volume = this.volume(e.id); f.width = e.thick || this.thickness(t); f.area = t.kind === 'curtain' ? f.length * (this.topOf(e) - this.z(e)) : f.volume / f.width; break; }
       case 'floor': case 'ceiling': { const holes = [...(e.holes || []), ...(e.cat === 'floor' ? this.wells(e) : [])]; f.area = Math.abs(area(e.poly)) - holes.reduce((s, h) => s + Math.abs(area(h)), 0); f.perimeter = perimeter(e.poly); f.width = this.thickness(t); f.volume = e.mesh ? this.volume(e.id) : f.area * f.width; break; }
-      case 'roof': { if (!e.poly) { f.volume = this.volume(e.id); break; } const s = this.roofOf(e); f.area = Math.abs(area(s.eaves)) * (s.strips ? Math.sqrt(1 + s.slope ** 2) : 1); f.volume = this.volume(e.id); f.width = this.thickness(t); break; }
+      case 'roof': { if (!e.poly) { f.volume = this.volume(e.id); break; } const s = this.roofOf(e); f.area = Math.abs(area(s.eaves)) * (s.strips ? Math.sqrt(1 + s.slope ** 2) : 1); f.volume = Math.abs(area(s.eaves)) * s.up; f.width = this.thickness(t); break; }
       case 'room': { const r = this.regions.get(e.id); if (r) { f.area = r.area; f.perimeter = r.perimeter; f.volume = r.area * this.roomHeight(e, r); } break; }
       case 'beam': f.length = Math.hypot(dist(e.a, e.b), (e.zb || 0) - (e.za || 0)); f.volume = this.volume(e.id); break;
       case 'column': f.length = this.topOf(e) - this.z(e); f.volume = this.volume(e.id); break;
@@ -337,5 +340,6 @@ export class Model {
   }
 }
 const NONE = new Uint32Array(0);
+const turnOver = idx => { const o = idx.slice(); for (let i = 0; i < o.length; i += 3) { const t = o[i + 1]; o[i + 1] = o[i + 2]; o[i + 2] = t; } return o; };
 const centre = r => { const [x0, y0, x1, y1] = bounds(r); return [(x0 + x1) / 2, (y0 + y1) / 2]; };
 export { rgba };

@@ -3,7 +3,7 @@ import { ccw, cross, dot, gaps, mad, sub, unit } from '../geom.js';
 import { INNER, OUTER } from '../mesh.js';
 
 /** Flat layers, `z` being the top of the first. */
-export function buildSlab(M, { poly, holes = [], z, layers }) {
+export function buildSlab(M, { poly, holes = [], z, layers, trim }) {
   const ring = ccw(poly), cut = holes.map(h => ccw(h).slice().reverse());
   let top = z;
   layers.forEach((y, i) => {
@@ -11,11 +11,22 @@ export function buildSlab(M, { poly, holes = [], z, layers }) {
     M.prism(ring, cut, top - y.t, top, y.m, { edges: false, kind: { top: i ? INNER : OUTER, bottom: last ? OUTER : INNER, side: OUTER } });
     top -= y.t;
   });
+  // A thin skin hides the layers from outside; they still show where cut.
+  if (trim && layers.length > 1) ring.forEach((p, i) => { const q = ring[(i + 1) % ring.length]; board(M, p, q, top, top, z - top - layers[0].t, unit(sub(q, p)), trim, 0.003); });
   for (const r of [ring, ...cut]) {
     M.path(r.map(p => [p[0], p[1], z]), true); M.path(r.map(p => [p[0], p[1], top]), true);
     r.forEach((p, i) => { const o = r[(i + r.length - 1) % r.length], q = r[(i + 1) % r.length]; if (Math.abs(cross(unit(sub(p, o)), unit(sub(q, p)))) > 0.3) M.line([p[0], p[1], top], [p[0], p[1], z]); });
   }
   return top;
+}
+
+/** A thin board on the outside of the upright face from p to q, `up` tall. */
+function board(M, p, q, zp, zq, up, d, m, t) {
+  if (Math.hypot(p[0] - q[0], p[1] - q[1]) < 0.01) return;
+  const n = [d[1] * t, -d[0] * t], P = [p, q].map(v => [v[0] + n[0], v[1] + n[1]]);
+  const c = [[...p, zp], [...q, zq], [...q, zq + up], [...p, zp + up]], o = [[...P[0], zp], [...P[1], zq], [...P[1], zq + up], [...P[0], zp + up]];
+  M.face(o, m); M.face(c.slice().reverse(), m);
+  for (let i = 0; i < 4; i++) { const j = (i + 1) % 4; M.face([o[j], o[i], c[i], c[j]], m); }
 }
 
 /** A pattern of lines over a polygon, `gap` apart both ways: ceiling tiles. */
@@ -37,7 +48,7 @@ export function gridLines(M, ring, z, gap) {
 export function buildRoof(M, shape, layers, trim) {
   if (!shape.strips) {
     const t = layers.reduce((s, y) => s + y.t, 0);
-    buildSlab(M, { poly: shape.eaves, z: shape.bottom + t, layers });
+    buildSlab(M, { poly: shape.eaves, z: shape.bottom + t, layers, trim });
     return;
   }
   const T = layers.reduce((s, y) => s + y.t, 0), k = shape.up / T, strips = shape.strips;
@@ -52,20 +63,28 @@ export function buildRoof(M, shape, layers, trim) {
   layers.forEach((y, i) => {
     const h1 = hi, h0 = i === layers.length - 1 ? 0 : hi - y.t * k;
     hi = h0;
-    const side = i === 0 ? y.m : trim || y.m;
     for (const s of strips) {
       if (s.gable) {
         // The slab's edge up each rake, and along the top of a shed roof.
         for (const [p, q, zp, zq] of [[s.a0, s.a1, s.z0, s.z1], [s.b1, s.b0, s.z1, s.z0], ...s.crest.map(([a, b]) => [a, b, s.z1, s.z1])])
-          if (Math.hypot(p[0] - q[0], p[1] - q[1]) > 1e-5) M.face([at(p, zp + h0), at(q, zq + h0), at(q, zq + h1), at(p, zp + h1)], side);
+          if (Math.hypot(p[0] - q[0], p[1] - q[1]) > 1e-5) M.face([at(p, zp + h0), at(q, zq + h0), at(q, zq + h1), at(p, zp + h1)], y.m);
         continue;
       }
       M.kind = i ? INNER : OUTER; M.face([at(s.a0, s.z0 + h1), at(s.b0, s.z0 + h1), at(s.b1, s.z1 + h1), at(s.a1, s.z1 + h1)], y.m);
       M.kind = h0 ? INNER : OUTER; M.face([at(s.a1, s.z1 + h0), at(s.b1, s.z1 + h0), at(s.b0, s.z0 + h0), at(s.a0, s.z0 + h0)], y.m);
       M.kind = OUTER;
-      if (Math.abs(s.z0 - shape.bottom) < 1e-6) M.face([at(s.a0, s.z0 + h0), at(s.b0, s.z0 + h0), at(s.b0, s.z0 + h1), at(s.a0, s.z0 + h1)], side);
+      if (Math.abs(s.z0 - shape.bottom) < 1e-6) M.face([at(s.a0, s.z0 + h0), at(s.b0, s.z0 + h0), at(s.b0, s.z0 + h1), at(s.a0, s.z0 + h1)], y.m);
     }
   });
+  if (trim) {
+    // Boards along the eaves and up the gables, a little proud of the slab.
+    const up = shape.up - layers[0].t * k, put = (p, q, zp, zq, d) => board(M, p, q, zp, zq, up, d, trim, 0.02);
+    for (const s of strips) {
+      const d = unit(sub(s.b0, s.a0));
+      if (s.gable) { put(s.a0, s.a1, s.z0, s.z1, d); put(s.b1, s.b0, s.z1, s.z0, d); for (const [a, b] of s.crest) put(a, b, s.z1, s.z1, d); }
+      else if (Math.abs(s.z0 - shape.bottom) < 1e-6) put(s.a0, s.b0, s.z0, s.z0, d);
+    }
+  }
   for (const h of [0, shape.up]) for (const s of strips) {
     if (Math.hypot(s.a1[0] - s.a0[0], s.a1[1] - s.a0[1]) > 1e-4) M.line(at(s.a0, s.z0 + h), at(s.a1, s.z1 + h));
     if (Math.hypot(s.b1[0] - s.b0[0], s.b1[1] - s.b0[1]) > 1e-4) M.line(at(s.b0, s.z0 + h), at(s.b1, s.z1 + h));

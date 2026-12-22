@@ -19,16 +19,22 @@ export const CATEGORIES = {
   tag: { name: 'Tags', one: 'Tag', note: true }, mark: { name: 'Section and elevation marks', one: 'View mark', note: true },
 };
 
+/** How a material is drawn: its hatch where cut and its pattern on faces. */
+export const FINISHES = ['Plain', 'Brick', 'Blockwork', 'Insulation', 'Concrete', 'Timber', 'Earth', 'Boards', 'Slates or tiles', 'Floorboards', 'Square tiles', 'Seams', 'Paving'];
+
+/** Things a plan or section draws whole rather than slicing. */
+export const UNCUT = new Set(['furniture', 'casework', 'plumbing', 'lighting', 'equipment', 'planting', 'entourage', 'railing']);
+
 /** The category an element is filed under. Loose items take their type's. */
 export const categoryOf = (e, doc) => e.cat === 'component' ? e.group || doc.get(e.type)?.group || 'generic' : e.cat;
 
 const MATERIALS = [ // name, colour, how it is hatched where cut, opacity
-  ['Brick', '#a95f48', 1], ['Concrete block', '#bcbab3', 2], ['Concrete', '#b9b9b4', 4], ['Screed', '#c9c6bd', 4],
+  ['Brick', '#b0705a', 1], ['Concrete block', '#bcbab3', 2], ['Concrete', '#b9b9b4', 4], ['Screed', '#c9c6bd', 4],
   ['Timber framing', '#dcc497', 5], ['Insulation', '#f1dd98', 3], ['Air gap', '#ffffff', 0], ['Sheathing', '#c9a56d', 5],
-  ['Plasterboard', '#f3f1ea', 0], ['Render', '#ece6d8', 0], ['Timber cladding', '#a5744a', 5], ['Fibre cement', '#5f6b73', 0], ['Stone', '#b5ab98', 1],
-  ['Oak flooring', '#c69b67', 5], ['Carpet', '#b3aea2', 0], ['Floor tile', '#dcd8cf', 0], ['Clay tile', '#8b4d3b', 0], ['Slate', '#4e565e', 0],
-  ['Standing seam metal', '#6d767d', 0], ['Roof membrane', '#8f9492', 0], ['Glass', '#a9cfdf', 0, 0.32], ['Aluminium, dark', '#3a4046', 0], ['Aluminium', '#a9b0b5', 0],
-  ['White paint', '#f6f5f1', 0], ['Oak door', '#b98a57', 5], ['Painted door', '#41586b', 0], ['Steel', '#8b949b', 0], ['Grass', '#93ad72', 6], ['Paving', '#cdc8bc', 4],
+  ['Plasterboard', '#f3f1ea', 0], ['Render', '#ece6d8', 0], ['Timber cladding', '#b08a63', 7], ['Fibre cement', '#5f6b73', 0], ['Stone', '#b5ab98', 12],
+  ['Oak flooring', '#c69b67', 9], ['Carpet', '#b3aea2', 0], ['Floor tile', '#dcd8cf', 10], ['Clay tile', '#8b4d3b', 8], ['Slate', '#59626a', 8],
+  ['Standing seam metal', '#6d767d', 11], ['Roof membrane', '#8f9492', 0], ['Glass', '#a9cfdf', 0, 0.32], ['Aluminium, dark', '#3a4046', 0], ['Aluminium', '#a9b0b5', 0],
+  ['White paint', '#f6f5f1', 0], ['Oak door', '#b98a57', 5], ['Painted door', '#41586b', 0], ['Steel', '#8b949b', 0], ['Grass', '#a3b886', 6], ['Paving', '#cdc8bc', 12],
   ['Fabric, grey', '#8a939c', 0], ['Fabric, blue', '#6f88a3', 0], ['Linen', '#ece7dc', 0], ['Walnut', '#7c5a40', 5], ['Oak', '#caa06c', 5], ['Ceramic', '#fbfbfa', 0],
   ['Worktop', '#5b5f63', 0], ['Cabinet', '#e9e6de', 0], ['Stainless steel', '#c3c8cb', 0], ['Black glass', '#23272b', 0], ['Foliage', '#6f9558', 0], ['Bark', '#7a6248', 0], ['Car paint', '#8fa3b1', 0], ['Rubber', '#2c2e30', 0], ['Skin', '#c99f84', 0],
 ];

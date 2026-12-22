@@ -1,5 +1,6 @@
-// How walls meet. Each wall is {id, a, b, l, r, z0, z1}: its location line from
-// a to b, and how far its faces lie to the left and right of that line.
+// How walls meet. Each wall is {id, a, b, l, r, z0, z1, soft}: its location line
+// from a to b, how far its faces lie to the left and right of that line, and
+// whether it is a curtain wall, which gives way to solid ones.
 import { Grid, add, bounds, clipConvex, cross, dist, dot, gaps, left, lerp, lineX, mad, mul, sub, unit } from './geom.js';
 
 const TOL = 0.006; // ends this close (6 mm) are one corner
@@ -60,6 +61,30 @@ export function solveJoins(walls) {
       if (L && R && L.t < e.w.len && R.t < e.w.len) { e.L = L.p; e.R = R.p; e.how = 'tee'; e.on = w.id; e.flush = flush(e.w, w); teed = true; }
     }
     if (teed || group.length < 2) continue;
+    const soft = group.filter(e => e.w.soft), hard = group.filter(e => !e.w.soft);
+    if (soft.length && hard.length) {
+      // Solid walls run past; curtain walls stop at their faces.
+      for (const e of soft) {
+        let at = null;
+        for (const h of hard) {
+          if (Math.abs(cross(e.d, h.d)) < 0.1) continue;
+          const n = left(h.d), face = mad(h.p, n, dot(e.d, n) > 0 ? h.l : -h.r), x = lineX(e.p, e.d, face, h.d);
+          if (x && (!at || x.t > at.t)) at = { t: x.t, face, d: h.d };
+        }
+        if (!at) continue;
+        const L = lineX(e.L, e.d, at.face, at.d), R = lineX(e.R, e.d, at.face, at.d);
+        if (L && R && L.t < e.w.len && R.t < e.w.len) { e.L = L.p; e.R = R.p; e.how = 'tee'; }
+      }
+      if (hard.length === 1) {
+        const h = hard[0], e = soft.find(s => Math.abs(cross(s.d, h.d)) > 0.1);
+        if (e) {
+          const n = left(e.d), face = mad(e.p, n, dot(h.d, n) > 0 ? -e.r : e.l), L = lineX(h.L, h.d, face, e.d), R = lineX(h.R, h.d, face, e.d);
+          if (L && R) { h.L = L.p; h.R = R.p; }
+        }
+        continue;
+      }
+    }
+    if (soft.length && hard.length) group.splice(0, group.length, ...hard);
     group.sort((p, q) => Math.atan2(p.d[1], p.d[0]) - Math.atan2(q.d[1], q.d[0]));
     const node = mul(group.reduce((s, e) => add(s, e.p), [0, 0]), 1 / group.length);
     const cut = group.map((i, k) => {
