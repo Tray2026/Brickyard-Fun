@@ -417,8 +417,9 @@ export class Renderer {
     if (look.mode !== 3) {
       this.use(this.pr.face, u);
       if (look.cut || look.box) {
-        // Insides first, nudged forward: they are the solid fill of whatever is cut.
-        gl.enable(gl.CULL_FACE); gl.cullFace(cam.mirror ? gl.BACK : gl.FRONT); gl.polygonOffset(-1, -4); faces(() => 0, c => c.solid);
+        // Insides first: they are the solid fill of whatever is cut. They go back a little less than the
+        // outsides do, to win where two solids touch, but not so much less that they show through a thin layer.
+        gl.enable(gl.CULL_FACE); gl.cullFace(cam.mirror ? gl.BACK : gl.FRONT); gl.polygonOffset(0.85, -3); faces(() => 0, c => c.solid);
         gl.cullFace(cam.mirror ? gl.FRONT : gl.BACK); gl.polygonOffset(1, 1); faces(() => 0, c => c.solid); gl.disable(gl.CULL_FACE);
       } else { gl.polygonOffset(1, 1); faces(() => 0, c => c.solid); }
     }
@@ -489,7 +490,7 @@ export class Renderer {
     if (look.mode !== 3) {
       gl.enable(gl.POLYGON_OFFSET_FILL); this.use(this.pr.faceId, u);
       const all = c => { gl.bindVertexArray(c.vao); if (c.solid + c.glass) gl.drawElements(gl.TRIANGLES, c.solid + c.glass, gl.UNSIGNED_INT, 0); };
-      if (look.cut || look.box) { gl.enable(gl.CULL_FACE); gl.cullFace(cam.mirror ? gl.BACK : gl.FRONT); gl.polygonOffset(-1, -4); vis.forEach(all); gl.cullFace(cam.mirror ? gl.FRONT : gl.BACK); gl.polygonOffset(1, 1); vis.forEach(all); gl.disable(gl.CULL_FACE); }
+      if (look.cut || look.box) { gl.enable(gl.CULL_FACE); gl.cullFace(cam.mirror ? gl.BACK : gl.FRONT); gl.polygonOffset(0.85, -3); vis.forEach(all); gl.cullFace(cam.mirror ? gl.FRONT : gl.BACK); gl.polygonOffset(1, 1); vis.forEach(all); gl.disable(gl.CULL_FACE); }
       else { gl.polygonOffset(1, 1); vis.forEach(all); }
       gl.disable(gl.POLYGON_OFFSET_FILL);
     }

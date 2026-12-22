@@ -50,8 +50,8 @@ export const COMMANDS = {
   array: tool('Array', 'array', 'AR', a => new ArrayTool(a)),
   match: tool('Match type', 'match', 'MA', a => new MatchTool(a)),
   attach: { label: 'Attach to roof', icon: 'attach', key: 'AT', when: any('wall'), run: a => {
-    const walls = a.picked.filter(e => e.cat === 'wall'), roofs = a.doc.of('roof').filter(r => r.poly);
-    if (walls.every(w => w.attach)) a.edit('Detach walls', () => { for (const w of walls) a.doc.set(w.id, { attach: undefined }); });
+    const walls = a.picked.filter(e => e.cat === 'wall'), roofs = a.doc.of('roof').filter(r => r.poly || r.mesh);
+    if (walls.every(w => w.attach)) a.edit('Detach walls', () => { for (const w of walls) a.doc.set(w.id, E.shaped({ attach: undefined })); });
     else if (!roofs.length) a.emit('note', 'Add a roof first, then attach walls to it');
     else if (roofs.length === 1) a.edit('Attach walls', () => { for (const w of walls) a.doc.set(w.id, E.shaped({ attach: roofs[0].id })); });
     else a.setTool(new AttachTool(a));

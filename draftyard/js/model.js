@@ -1,10 +1,10 @@
 // The building worked out from the document: how walls join, what each opening
 // cuts, where roofs meet walls, what every room encloses, and each element's
 // solid. When the document changes only what is affected is built again.
-import { angle, area, bounds, ccw, dist, dot, inside, left, mad, perimeter, sub, unit } from './geom.js';
+import { angle, area, bounds, ccw, dist, dot, inside, left, lerp, mad, perimeter, sub, unit } from './geom.js';
 import { neighbours, solveJoins } from './joins.js';
 import { network, outlines, regionAt, regions } from './regions.js';
-import { profileUnder, roofShape } from './roofs.js';
+import { profileUnder, roofShape, underOf } from './roofs.js';
 import { FILL, Mesh, PLANONLY, SHEET, paint, rgba, volumeOf } from './mesh.js';
 import { buildWall } from './build/walls.js';
 import { buildCurtain, buildDoor, buildOpening, buildWindow } from './build/openings.js';
@@ -74,6 +74,7 @@ export class Model {
   roofOf(e) {
     const key = this.uid(e) + '|' + this.uid(this.doc.typeOf(e)) + '|' + r4(this.z(e)), old = this.shapes.get(e.id);
     if (old?.key === key) return old.shape;
+    if (!e.poly) { const g = this.asDrawn(e, []), shape = g && underOf(g.parts); this.shapes.set(e.id, { key, shape }); return shape; }
     const thickness = this.thickness(this.doc.typeOf(e));
     const shape = roofShape({ poly: e.poly, slope: e.slope || 0, overhang: e.overhang || 0, gables: e.gables || [], thickness, base: this.z(e), flat: e.form === 'flat' });
     this.shapes.set(e.id, { key, shape });
@@ -185,7 +186,7 @@ export class Model {
       s += '|' + ring4(f.ring) + '|' + r4(f.z0) + ',' + r4(f.z1) + ',' + [f.a, f.b, f.flushA, f.flushB, f.straightA, f.straightB].join();
       for (const h of hosted) s += '|' + this.uid(h) + ',' + this.uid(this.doc.typeOf(h));
       const roof = e.attach && this.doc.get(e.attach);
-      if (roof?.poly) s += '|' + this.uid(roof) + ',' + this.uid(this.doc.typeOf(roof)) + ',' + r4(this.z(roof));
+      if (roof) s += '|' + this.uid(roof) + ',' + this.uid(this.doc.typeOf(roof)) + ',' + r4(this.z(roof));
       for (const n of this.near.get(e.id) || []) if (Math.abs(n.z1 - f.z1) < 1e-3 || Math.abs(n.z0 - f.z0) < 1e-3) s += '|' + ring4(n.ring);
     } else if (HOSTED.has(e.cat)) {
       const w = this.doc.get(e.host);
@@ -205,11 +206,10 @@ export class Model {
       case 'wall': {
         const foot = this.feet.get(e.id), line = this.lines.get(e.id);
         if (!foot) return null;
-        const d = unit(sub(e.b, e.a)), n = left(d), openings = this.openingsOf(e, hosted), roof = e.attach && doc.get(e.attach);
+        const d = unit(sub(e.b, e.a)), n = left(d), openings = this.openingsOf(e, hosted), shape = e.attach && doc.get(e.attach) && this.roofOf(doc.get(e.attach));
         let top = () => foot.z1, breaks = [];
-        if (roof?.poly) {
-          const shape = this.roofOf(roof);
-          const at = (s, o) => Math.max(foot.z0 + 0.05, shape.z(mad(mad(e.a, d, s), n, o)));
+        if (shape) {
+          const at = (s, o) => Math.max(foot.z0 + 0.05, shape.z(mad(mad(e.a, d, s), n, o)) ?? foot.z1);
           top = at;
           for (const o of [line.l, -line.r]) breaks.push(...profileUnder(shape, mad(e.a, n, o), mad(e.b, n, o)).slice(1, -1).map(p => p[0]));
         }
@@ -281,7 +281,10 @@ export class Model {
   stamp(e, hosted = this.hosted.get(e.id) || []) {
     const n = v => Math.round(v * 1e3) || 0, t = this.doc.typeOf(e), z = this.z(e);
     const s = t.layers ? t.layers.map(y => y.m + ':' + n(y.t)).join() : ['w', 'h', 'd', 'u', 'v', 'mull', 'deep'].map((k, i) => n((i < 2 && HOSTED.has(e.cat) && e[k]) || t[k] || 0)).join();
-    if (e.cat === 'wall') return `${s}|${n(this.topOf(e) - z)}|${e.a ? this.openingsOf(e, hosted).map(o => [o.s0, o.s1, o.z0 - z, o.z1 - z].map(n).join()).sort().join(' ') : ''}`;
+    if (e.cat === 'wall') {
+      const roof = e.a && e.attach && this.doc.get(e.attach), up = roof && this.roofOf(roof); // it goes up and down with its roof
+      return `${s}|${n(this.topOf(e) - z)}|${e.a ? this.openingsOf(e, hosted).map(o => [o.s0, o.s1, o.z0 - z, o.z1 - z].map(n).join()).sort().join(' ') : ''}${up ? '|' + [0, 0.5, 1].map(k => n((up.z(lerp(e.a, e.b, k)) ?? z) - z)).join() : ''}`;
+    }
     return e.cat === 'column' ? `${s}|${n(this.topOf(e) - z)}` : s;
   }
   /** The shape an element came with, stood where it is now; null if it has none or it no longer fits. */

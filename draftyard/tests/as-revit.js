@@ -8,7 +8,7 @@ const FT = 0.3048;
 
 export function asRevit(doc, model, { turn = 0.3, shift = [12, -7], up = 0 } = {}) {
   const W = p => { const q = rot(p, turn); return [(q[0] + shift[0]) / FT, (q[1] + shift[1]) / FT]; }, V = d => rot(d, turn), Z = z => (z + up) / FT;
-  const entities = [], cuts = {}, sizes = {}, layers = {}, index = new Map(), extra = [], aggregates = [];
+  const entities = [], cuts = {}, sizes = {}, seen = {}, layers = {}, index = new Map(), extra = [], aggregates = [];
   const mats = doc.of('material'), matIx = id => mats.findIndex(m => m.id === id), packed = id => { const n = parseInt(doc.get(id).color.slice(1), 16); return (n >> 16 & 255) | (n & 0xff00) | (n & 255) << 16; };
   const lv = doc.levels(), storey = id => lv.findIndex(l => l.id === id), text = (n, v) => ({ name: n, value: { kind: 'Text', value: v } }), len = (n, v) => ({ name: n, value: { kind: 'LengthFeet', value: v / FT } });
 
@@ -37,6 +37,19 @@ export function asRevit(doc, model, { turn = 0.3, shift = [12, -7], up = 0 } = {
     }
     return { TriangulatedFaceSet: { vertices_feet: v, triangles: t } };
   };
+  /** What each run of its triangles is made of: see-through ones say, the rest leave it to the element. */
+  const runs = (id, t) => { const n = k => model.geo.get(id).parts.map(p => p[k].filter((_, i) => i % 3 === 0 && ![0, 1, 2].some(j => (typeof p.fl === 'number' ? p.fl : p.fl[p[k][i + j]]) & 2)).length); const a = n('idx'), b = n('glass'); return a.flatMap((k, i) => [{ triangles: k, material_index: null }, { triangles: b[i], material_index: matIx(t.glass) }]).filter(r => r.triangles); };
+  /** A pitched roof as one solid: its top, the same surface lower down, and upright sides. */
+  const pitched = (shape, at, z) => {
+    const v = [], t = [], ids = new Map(), P = (p, h) => { const k = [p[0], p[1], h].map(q => Math.round(q * 1e4)).join(); if (!ids.has(k)) { ids.set(k, v.length); v.push([(p[0] - at[0]) / FT, (p[1] - at[1]) / FT, (h - z) / FT]); } return ids.get(k); }, open = new Map();
+    for (const s of shape.strips) if (!s.gable) {
+      const q = [[s.a0, s.z0], [s.b0, s.z0], [s.b1, s.z1], [s.a1, s.z1]].filter((c, i, l) => dist(c[0], l[(i + 1) % 4][0]) > 1e-6);
+      for (let i = 1; i + 1 < q.length; i++) { const f = [q[0], q[i], q[i + 1]]; t.push(f.map(c => P(c[0], c[1] + shape.up)), f.map(c => P(c[0], c[1])).reverse()); }
+      q.forEach((c, i) => { const d = q[(i + 1) % q.length], k = [c, d].map(x => x[0].map(y => y.toFixed(4)).join()), back = k[1] + '|' + k[0]; if (!open.delete(back)) open.set(k.join('|'), [c, d]); });
+    }
+    for (const [c, d] of open.values()) { const [a, b, e, f] = [P(c[0], c[1]), P(d[0], d[1]), P(d[0], d[1] + shape.up), P(c[0], c[1] + shape.up)]; t.push([a, b, e], [a, e, f]); }
+    return { FacetedBrep: { vertices_feet: v, triangles: t } };
+  };
   const bands = (t, out, stacked) => ({ exterior_normal: out, stacked: !!stacked, system_family: stacked ? null : 'Basic Wall', layers: t.layers.map(y => ({ width_feet: y.t / FT, color_packed: packed(y.m), name: doc.get(y.m).name, transparency: 0 })) });
 
   // Walls: each a box that stops at the faces it meets, one of a pair running past at a corner.
@@ -56,7 +69,9 @@ export function asRevit(doc, model, { turn = 0.3, shift = [12, -7], up = 0 } = {
       continue;
     }
     layers[id] = bands(t, out);
-    push(w, 'IFCWALL', { level: w.level, category: 'Walls', family: 'Basic Wall', type: t.name, at, r: w.id % 3 ? r : r + Math.PI, z, extrusion: box(s1 - s0, T, h), more: [{ name: 'Pset_WallCommon', properties: [{ name: 'IsExternal', value: { kind: 'Boolean', value: t.use === 'exterior' } }] }, { name: 'Constraints', properties: [text('Base Constraint', doc.get(w.level).name), len('Unconnected Height', h)] }] });
+    // One joined to a roof is a box as tall as it gets, which is what the reader makes of files from before 2025.
+    const tall = w.attach ? model.geo.get(w.id).box[5] - z : h;
+    push(w, 'IFCWALL', { level: w.level, category: 'Walls', family: 'Basic Wall', type: t.name, at, r: w.id % 3 ? r : r + Math.PI, z, extrusion: box(s1 - s0, T, tall), more: [{ name: 'Pset_WallCommon', properties: [{ name: 'IsExternal', value: { kind: 'Boolean', value: t.use === 'exterior' } }, { name: 'ExtendToStructure', value: { kind: 'Boolean', value: !!w.attach } }] }, { name: 'Constraints', properties: [text('Base Constraint', doc.get(w.level).name), len('Unconnected Height', h)] }] });
   }
   // Doors and windows: their own shape, and the hole each needs.
   for (const cat of ['door', 'window', 'opening']) for (const e of doc.of(cat)) {
@@ -70,12 +85,14 @@ export function asRevit(doc, model, { turn = 0.3, shift = [12, -7], up = 0 } = {
     const i = push(e, cat === 'door' ? 'IFCDOOR' : 'IFCWINDOW', { level: p.wall.level, category: cat === 'door' ? 'Doors' : 'Windows', family: t.shape + (cat === 'door' ? '-Flush' : ''), type: t.name, at, r, z: p.z, material: t.frame, solid: mesh(e.id, at, p.z, r), extrusion: box(w, cat === 'door' ? 1 : p.T, h), host: curtain ? null : wall, more: [{ name: 'Identity Data', properties: [text('Mark', e.mark || '')] }] });
     cuts[i] = { x_dim_feet: w / FT, y_dim_feet: (p.T + 0.02) / FT, centre_feet: [0, cat === 'door' ? -off / FT : 0], z_range_feet: null };
     sizes[i] = { width_feet: w / FT, height_feet: h / FT };
+    const made = runs(e.id, t);
+    if (made.some(r => r.material_index !== null)) seen[i] = made;
     void flat;
   }
   function wallAt(host) { const q = rot([host.location_feet[0] * FT - shift[0], host.location_feet[1] * FT - shift[1]], -turn); return q; }
   for (const cat of ['floor', 'ceiling', 'roof']) for (const e of doc.of(cat)) {
     const t = doc.typeOf(e), T = model.thickness(t), top = cat === 'floor', z = model.z(e) - (top ? T : 0), at = [bounds(e.poly)[0] + 1, bounds(e.poly)[1] + 1], id = 300000 + e.id, type = cat === 'floor' ? 'IFCSLAB' : cat === 'roof' ? 'IFCROOF' : 'IFCCOVERING', o = { level: e.level, category: { floor: 'Floors', ceiling: 'Ceilings', roof: 'Roofs' }[cat], family: { floor: 'Floor', ceiling: 'Compound Ceiling', roof: 'Basic Roof' }[cat], type: t.name, at, r: 0, z };
-    if (cat === 'roof' && e.form !== 'flat') { push(e, type, { ...o, solid: mesh(e.id, at, z, 0), material: t.layers[0].m }); continue; }
+    if (cat === 'roof' && e.form !== 'flat') { push(e, type, { ...o, solid: pitched(model.roofOf(e), at, z), material: t.layers[0].m }); continue; }
     layers[id] = bands(t, [0, 0], true);
     push(e, type, { ...o, extrusion: prism(e.poly, [...(e.holes || []), ...(top ? model.wells(e) : [])], at, T) });
   }
@@ -98,6 +115,6 @@ export function asRevit(doc, model, { turn = 0.3, shift = [12, -7], up = 0 } = {
   }
   return {
     project_name: doc.project.name, description: null, entities: [...entities, ...extra, ...aggregates], classifications: [], units: [], building_storeys: lv.map(l => ({ name: l.name, elevation_feet: Z(l.z) })),
-    materials: mats.map(m => ({ name: m.name, color_packed: packed(m.id), transparency: m.alpha ? 1 - m.alpha : 0 })), material_layer_sets: [], material_profile_sets: [], representation_maps: [], element_layers: layers, opening_cuts: cuts, filler_sizes: sizes,
+    materials: mats.map(m => ({ name: m.name, color_packed: packed(m.id), transparency: m.alpha ? 1 - m.alpha : 0 })), material_layer_sets: [], material_profile_sets: [], representation_maps: [], element_layers: layers, opening_cuts: cuts, filler_sizes: sizes, part_materials: seen,
   };
 }

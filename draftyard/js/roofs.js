@@ -1,6 +1,6 @@
 // Roof shapes over any footprint. The footprint's sides move inwards as height
 // rises, each at its own rate; what they sweep out is the roof.
-import { add, area, ccw, cross, dist, dot, inside, left, lineX, mad, mul, nearest, same, sub, tidy, unit } from './geom.js';
+import { Grid, add, area, bounds, ccw, cross, dist, dot, inside, left, lineX, mad, mul, nearest, same, sub, tidy, unit } from './geom.js';
 
 const EPS = 1e-5;
 
@@ -125,8 +125,38 @@ export function roofShape({ poly, slope = 0.5, overhang = 0, gables = [], thickn
   return { eaves, strips, up: thickness * Math.sqrt(1 + slope * slope), bottom, z, slope };
 }
 
+/**
+ * The same for a roof known only by its triangles, as one from a file is: `z(p)`
+ * is the height of its underside, or undefined where it isn't overhead.
+ */
+export function underOf(parts) {
+  const grid = new Grid(1.5);
+  for (const { pos, idx } of parts) for (let i = 0; i < idx.length; i += 3) {
+    const q = [0, 1, 2].map(k => { const o = idx[i + k] * 3; return [pos[o], pos[o + 1], pos[o + 2]]; }), [a, b, c] = q;
+    const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]], x = u[1] * v[2] - u[2] * v[1], y = u[2] * v[0] - u[0] * v[2], z = u[0] * v[1] - u[1] * v[0];
+    if (Math.abs(z) < Math.hypot(x, y, z) * 0.05 || Math.abs(z) < 1e-9) continue; // upright, or no size
+    if (z < 0) q.reverse();
+    grid.add(bounds(q), { q, at: p => a[2] - (x * (p[0] - a[0]) + y * (p[1] - a[1])) / z });
+  }
+  const over = (p, q) => { for (let i = 0; i < 3; i++) { const a = q[i], b = q[(i + 1) % 3], d = sub(b, a); if (cross(d, sub(p, a)) < -1e-4 * Math.hypot(d[0], d[1])) return false; } return true; };
+  const z = p => { let low; for (const t of grid.near([p[0], p[1], p[0], p[1]])) if (over(p, t.q)) { const h = t.at(p); if (low === undefined || h < low) low = h; } return low; };
+  const profile = (a, b) => {
+    const L = dist(a, b), d = unit(sub(b, a)), at = [];
+    for (const t of grid.near(bounds([a, b]))) for (let i = 0; i < 3; i++) { const e = sub(t.q[(i + 1) % 3], t.q[i]), x = lineX(a, d, t.q[i], e); if (x && x.s > -1e-6 && x.s < 1 + 1e-6 && x.t > 2e-3 && x.t < L - 2e-3) at.push(x.t); }
+    at.sort((p, q) => p - q);
+    // Where the roof starts or stops overhead, or steps, there is a point on either side.
+    const pts = [[0, z(a)]], put = t => pts.push([t, z(mad(a, d, t))]);
+    let last = 0;
+    for (const t of at) { if (t - last < 2e-3) continue; last = t; const p = z(mad(a, d, t - 6e-4)), q = z(mad(a, d, t + 6e-4)); if (p === undefined ? q !== undefined : q === undefined || Math.abs(p - q) > 4e-3) { put(t - 6e-4); put(t + 6e-4); } else put(t); }
+    pts.push([L, z(b)]);
+    return pts;
+  };
+  return { z, profile };
+}
+
 /** Where the line from a to b changes pitch under a roof: [[distance, z]...]. */
 export function profileUnder(shape, a, b) {
+  if (shape.profile) return straight(shape.profile(a, b));
   const L = dist(a, b), d = unit(sub(b, a)), at = [0, L];
   if (shape.strips) for (const s of shape.strips) {
     const q = [s.a0, s.b0, s.b1, s.a1];
@@ -138,12 +168,44 @@ export function profileUnder(shape, a, b) {
   at.sort((p, q) => p - q);
   const pts = [];
   for (const t of at) if (!pts.length || t - pts[pts.length - 1][0] > 1e-3) pts.push([t, shape.z(mad(a, d, t))]);
-  // Drop the points that lie on a straight run.
-  return pts.filter((p, i) => {
-    if (!i || i === pts.length - 1) return true;
-    const u = pts[i - 1], v = pts[i + 1];
-    return Math.abs(u[1] + (v[1] - u[1]) * (p[0] - u[0]) / (v[0] - u[0]) - p[1]) > 1e-3;
+  return straight(pts);
+}
+/** Drop the points that lie on a straight run. */
+function straight(pts) {
+  const out = [];
+  pts.forEach((p, i) => {
+    const u = out[out.length - 1], v = pts[i + 1];
+    if (u && v && (u[1] === undefined ? p[1] === undefined && v[1] === undefined : Math.abs(u[1] + (v[1] - u[1]) * (p[0] - u[0]) / (v[0] - u[0]) - p[1]) <= 1e-3)) return;
+    out.push(p);
   });
+  return out;
+}
+
+/**
+ * Whether the top of a roof given as triangles, [[x, y, z]...] each, is one pitch over a plain outline, as
+ * roofShape() makes: {poly, slope, gables, eave}, where `eave` is the height of its top along the eaves. Null if not.
+ */
+export function pitchOf(tops, outline) {
+  const poly = tidy(outline, 2e-3), n = poly.length, faces = tops.map(q => { const [a, b, c] = q, u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]], z = u[0] * v[1] - u[1] * v[0]; return { q, g: [-(u[1] * v[2] - u[2] * v[1]) / z, -(u[2] * v[0] - u[0] * v[2]) / z] }; });
+  if (n < 3 || n > 60) return null;
+  const at = p => faces.find(f => inside(p, f.q)), height = (f, p) => f.q[0][2] + dot(f.g, sub(p, f.q[0]));
+  let slope = 0, eave = null, eaves = 0;
+  const gables = [];
+  for (let i = 0; i < n; i++) {
+    const a = poly[i], b = poly[(i + 1) % n], d = unit(sub(b, a)), m = left(d), f = at(mad(mad(a, d, dist(a, b) * 0.31), m, 0.01)), k = f && Math.hypot(...f.g);
+    if (!f) return null;
+    const up = k > 1e-3 ? dot(f.g, m) / k : 0;
+    if (up < 0.999) { gables.push(i); continue; }
+    const h = height(f, a);
+    if (eave === null) { slope = k; eave = h; }
+    if (Math.abs(k - slope) > slope * 0.02 || Math.abs(h - eave) > 0.01) return null;
+    eaves++;
+  }
+  if (!eaves || slope < 5e-3) return null;
+  const shape = roofShape({ poly, slope, gables, thickness: 0.1, base: 0 });
+  if (!shape.strips) return null;
+  for (const f of faces) { const c = [0, 1].map(k => (f.q[0][k] + f.q[1][k] + f.q[2][k]) / 3); for (const v of [c, ...f.q]) { const p = v === c ? c : [v[0] + (c[0] - v[0]) * 0.02, v[1] + (c[1] - v[1]) * 0.02]; if (Math.abs(shape.z(p) + eave - height(f, p)) > 0.015) return null; } }
+  return { poly, slope, gables, eave };
 }
 
 /** Sides that make sense as gables: the ends of the footprint's wings. */

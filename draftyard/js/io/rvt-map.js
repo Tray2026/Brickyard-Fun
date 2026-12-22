@@ -8,6 +8,7 @@ import { seed } from '../catalog.js';
 import { Doc } from '../doc.js';
 import { Grid, area, bounds, convexHull, cross, dist, dot, inside, left, lerp, lineX, mad, mul, pole, sub, tidy, unit, weld } from '../geom.js';
 import { HOSTED, Model } from '../model.js';
+import { pitchOf, profileUnder, underOf } from '../roofs.js';
 
 const FT = 0.3048;
 
@@ -134,6 +135,22 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
     if (outer.length !== 1) return null;
     return { poly: outer[0], holes: holes.map(h => h.reverse()), flat, all };
   };
+  /** A roof of one pitch, from its upward faces: {poly, slope, gables, eave}. */
+  const pitched = list => {
+    const { id, pts } = weld(), edges = new Map(), tops = [], next = new Map();
+    let A = 0;
+    for (const [v0, , i0, n] of list) for (let i = i0; i < i0 + n; i += 3) {
+      const q = [0, 1, 2].map(k => { const o = (idx[i + k] + v0) * 3; return [pos[o], pos[o + 1], pos[o + 2]]; }), [a, b, c] = q, u = sub(b, a), v = sub(c, a), z = cross(u, v), w = Math.hypot(u[1] * (c[2] - a[2]) - (b[2] - a[2]) * v[1], (b[2] - a[2]) * v[0] - u[0] * (c[2] - a[2]), z);
+      if (z < w * 0.08 || z < 1e-7) continue;
+      const k = q.map(id); tops.push(q); A += z / 2;
+      for (let j = 0; j < 3; j++) { const p = k[j], r = k[(j + 1) % 3]; if (p !== r && !edges.delete(r + '|' + p)) edges.set(p + '|' + r, [p, r]); }
+    }
+    for (const [p, q] of edges.values()) { if (next.has(p)) return null; next.set(p, q); }
+    if (!next.size || tops.length > 2000) return null;
+    const start = next.keys().next().value, ring = [];
+    for (let at = start; at !== undefined && next.has(at); ) { ring.push(pts[at]); const to = next.get(at); next.delete(at); at = to; }
+    return next.size || Math.abs(area(ring) - A) > A * 0.005 ? null : pitchOf(tops, ring);
+  };
   const planArea = list => { let a = 0; for (const [v0, , i0, n] of list) for (let i = i0; i < i0 + n; i += 3) { const [p, q, r] = [0, 1, 2].map(k => (idx[i + k] + v0) * 3); a += Math.max(0, ((pos[q] - pos[p]) * (pos[r + 1] - pos[p + 1]) - (pos[q + 1] - pos[p + 1]) * (pos[r] - pos[p])) / 2); } return a; };
 
   // ---- Levels, materials and types ----
@@ -217,11 +234,12 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
     // Bent, leaning or stepped in plan: kept as it is, since nothing here draws one.
     if (deep > t * 1.6 + 0.1 || long < 0.05) { keep(e, { ...el, type }, { ...d.mesh, q: { length: ((param(e, 'Length') || 0) * FT) || long } }); return; }
     const m = (b[1] + b[4]) / 2, at = s => mad(mul(u, s), left(u), m);
-    walls.push({ e, el: { ...el, type, a: at(b[0]), b: at(b[3]), ...(Math.abs(t - (curtain ? doc.get(type).deep : sum(doc.get(type).layers))) > 0.0015 ? { thick: t } : {}) }, d, t, z0, z1 });
+    walls.push({ e, list, el: { ...el, type, a: at(b[0]), b: at(b[3]), ...(Math.abs(t - (curtain ? doc.get(type).deep : sum(doc.get(type).layers))) > 0.0015 ? { thick: t } : {}) }, d, t, z0, z1 });
   }
 
   function flat(e, list, cat) {
-    const b = boxIn(list), d = draw(e, cat), layers = layersOf(e, (e.ex?.h || 0) * FT || b[5] - b[2], cat), type = typeOf(e, cat, undefined, () => ({ layers })), under = cat !== 'floor', z = under ? b[2] : b[5];
+    const under = cat !== 'floor', b = boxIn(list), z = under ? b[2] : b[5], up = cat === 'roof' && !e.ex?.poly && pitched(list), deep = up && (up.eave - b[2]) / Math.hypot(1, up.slope); // its thickness, square to the slope
+    const d = draw(e, cat), layers = layersOf(e, deep || (e.ex?.h || 0) * FT || b[5] - b[2], cat), type = typeOf(e, cat, undefined, () => ({ layers }));
     const el = base(e, cat, z), most = Math.max(...list.map(r => planArea([r]))), thick = sum(doc.get(type).layers);
     let o = outlineAt(list, z, !under);
     // All of it has to be at that height, or it steps or slopes.
@@ -230,7 +248,8 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
       const at = pt(e.at), r = e.rot || 0, c = Math.cos(r), n = Math.sin(r), W = p => [at[0] + (p[0] * c - p[1] * n) * FT, at[1] + (p[0] * n + p[1] * c) * FT], ring = l => { const q = tidy(l.map(W), 1e-3); return area(q) < 0 ? q.reverse() : q; };
       o = { poly: ring(e.ex.poly), holes: [...(e.ex.voids || []), ...(model.openings || []).filter(h => h.plan && h.host === e.i).map(h => h.plan)].map(ring).filter(h => h.length > 2) };
     }
-    if (o && o.poly.length > 2 && o.poly.length < 400) keep(e, { ...el, type, poly: o.poly, ...(o.holes.length ? { holes: o.holes } : {}), ...(cat === 'roof' ? { form: 'flat', slope: 0, overhang: 0, gables: [] } : {}) }, d.mesh);
+    if (up && Math.abs(deep - thick) < 0.02) keep(e, { ...el, type, poly: up.poly, slope: up.slope, overhang: 0, gables: up.gables, form: !up.gables.length ? 'hip' : up.gables.length === up.poly.length - 1 ? 'shed' : 'gable' }, d.mesh);
+    else if (o && o.poly.length > 2 && o.poly.length < 400) keep(e, { ...el, type, poly: o.poly, ...(o.holes.length ? { holes: o.holes } : {}), ...(cat === 'roof' ? { form: 'flat', slope: 0, overhang: 0, gables: [] } : {}) }, d.mesh);
     else keep(e, { ...el, type }, { ...d.mesh, q: { area: most } });
   }
 
@@ -331,15 +350,38 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
     else flat(e, list, k.cat);
   }
 
+  // ---- Walls that run up to a roof ----
+
+  // The file has these joined to it, but the reader may draw them as boxes as tall as they get. So
+  // where the roof slopes over such a box, the wall is drawn here, up to the roof's underside.
+  const roofs = out.filter(([id]) => doc.get(id).cat === 'roof').map(([id, e]) => ({ id, list: rowsOf(e) })).filter(r => r.list.length).map(r => ({ ...r, box: boxIn(r.list) }));
+  for (const w of roofs.length ? walls : []) {
+    const { el, e, t, z0, z1 } = w, joined = param(e, 'ExtendToStructure');
+    if (joined === false || doc.get(el.type).kind === 'curtain') continue;
+    const [x0, y0, x1, y1] = bounds([el.a, el.b]), n = mul(left(unit(sub(el.b, el.a))), t / 2 - 2e-3), L = dist(el.a, el.b);
+    for (const r of roofs) {
+      const b = r.box;
+      if (b[0] > x1 || b[3] < x0 || b[1] > y1 || b[4] < y0 || b[2] > z1 + 0.5 || b[5] < z1 - 0.5) continue;
+      r.under ||= underOf(r.list.map(([v0, vn, i0, k]) => ({ pos: pos.subarray(v0 * 3, (v0 + vn) * 3), idx: idx.subarray(i0, i0 + k) })));
+      let under = 0, lo = Infinity, hi = -Infinity;
+      for (const s of [1, -1]) { const p = profileUnder(r.under, mad(el.a, n, s), mad(el.b, n, s)); p.forEach(([k, z], i) => { if (z === undefined) return; lo = Math.min(lo, z); hi = Math.max(hi, z); if (i && p[i - 1][1] !== undefined) under += k - p[i - 1][0]; }); }
+      if (under < L || lo < z0 + 0.2 || Math.abs(hi - z1) > (joined ? 0.35 : 0.06)) continue;
+      const top = outlineAt(w.list, z1, true), box = top && top.flat > L * t * 0.9;
+      doc.set(w.id, { attach: r.id, ...(box && hi - lo > 0.01 ? { mesh: undefined } : {}) });
+      break;
+    }
+  }
+
   // ---- Settle each shape to where its element stands ----
 
-  const M = Object.assign(Object.create(Model.prototype), { doc, nets: new Map(), hosted: new Map() });
+  const blob = { pos, idx, edge, props }, M = Object.assign(Object.create(Model.prototype), { doc, nets: new Map(), hosted: new Map(), shapes: new Map(), uids: new WeakMap(), uidN: 1, paints: new Map() });
+  doc.blobs.set(key, blob);
   for (const c of HOSTED) for (const h of doc.of(c)) { const l = M.hosted.get(h.host); l ? l.push(h) : M.hosted.set(h.host, [h]); }
-  for (const [id, e] of out) {
+  for (const [id, e] of out.sort((a, b) => (doc.get(b[0]).cat === 'roof') - (doc.get(a[0]).cat === 'roof'))) { // roofs first, as walls hang on them
     const el = doc.get(id), now = M.stance(el), native = now || el.a || el.poly, t = doc.get(el.type);
-    const mesh = { ...el.mesh, ...(now ? { o: now } : { z: M.z(el) }), ...(native ? { k: M.stamp(el) } : {}) };
-    doc.set(id, { mesh });
-    if (now && t && !t.proto) doc.set(t.id, { proto: { b: mesh.b, p: mesh.p, o: mesh.o, k: mesh.k, ...(mesh.open ? { open: true } : {}) } });
+    const mesh = el.mesh && { ...el.mesh, ...(now ? { o: now } : { z: M.z(el) }), ...(native ? { k: M.stamp(el) } : {}) };
+    if (mesh) doc.set(id, { mesh });
+    if (mesh && now && t && !t.proto) doc.set(t.id, { proto: { b: mesh.b, p: mesh.p, o: mesh.o, k: mesh.k, ...(mesh.open ? { open: true } : {}) } });
     if (e.ps) { const l = sayings(e); if (l.length) props[el.src[1]] = l; }
   }
 
@@ -370,7 +412,7 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
   for (const id of Object.values(mat)) if (!used.has(id)) doc.remove(id);
   doc.seen.clear();
   tell(jobs.length, jobs.length);
-  return { doc, blob: { pos, idx, edge, props }, counts, start: v3 || start, none: none.length, spare: spare.size };
+  return { doc, blob, counts, start: v3 || start, none: none.length, spare: spare.size };
 }
 
 /** What the file says about an element, without what the reader notes for itself. */

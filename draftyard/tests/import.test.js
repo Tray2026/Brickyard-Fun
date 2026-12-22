@@ -36,7 +36,8 @@ test('every wall comes back as a wall in the same place', () => {
     const n = v => v.flip ? -1 : 1, out = rot(left(unit(sub(w.b, w.a))), TURN).map(c => c * n(w)), mine = left(unit(sub(e.b, e.a))).map(c => c * n(e));
     // Curtain walls stop at the faces of solid ones, so only their line is checked.
     if (t.kind !== 'curtain') { const [p, q] = dot(sub(e.b, e.a), sub(W(w.b), W(w.a))) > 0 ? [e.a, e.b] : [e.b, e.a]; near(dist(p, W(w.a)), 0, 0.002, say + ' start'); near(dist(q, W(w.b)), 0, 0.002, say + ' end'); near(dot(out, mine), 1, 1e-6, say + ' faces out'); }
-    near(model.z(e), was.model.z(w), 1e-4, say + ' base'); near(model.topOf(e), was.model.topOf(w), 0.002, say + ' top');
+    near(model.z(e), was.model.z(w), 1e-4, say + ' base'); if (!w.attach) near(model.topOf(e), was.model.topOf(w), 0.002, say + ' top');
+    assert.equal(doc.get(e.attach)?.src[1], w.attach && String(300000 + w.attach), say + ' runs up to its roof');
     const u = doc.typeOf(e);
     assert.equal(u.kind, t.kind, say); assert.equal(u.name, t.name);
     if (t.layers) assert.deepEqual(u.layers.map(y => [doc.get(y.m).name, +y.t.toFixed(4)]), t.layers.map(y => [was.doc.get(y.m).name, +y.t.toFixed(4)]), say);
@@ -56,11 +57,16 @@ test('doors and windows sit in their walls', () => {
   assert.equal(new Set(doc.of('door').map(e => e.type)).size, new Set(was.doc.of('door').map(e => e.type)).size, 'one type for each kind of door');
 });
 
-test('floors, ceilings and flat roofs keep their outlines', () => {
+test('floors, ceilings and roofs keep their outlines', () => {
   for (const c of ['floor', 'ceiling', 'roof']) for (const f of was.doc.of(c)) {
     const e = of(f.id), say = `${c} ${f.id}`;
     assert.ok(e, say);
-    if (c === 'roof' && f.form !== 'flat') { assert.equal(e.poly, undefined, 'a pitched roof stays as drawn'); continue; }
+    if (c === 'roof' && f.form !== 'flat') { // recognised from its triangles, with the overhang now part of its outline
+      const o = was.model.roofOf(f), r = model.roofOf(e);
+      assert.deepEqual([e.form, e.gables.length, e.overhang], [f.form, f.gables.length, 0]); near(e.slope, f.slope, 1e-3, say + ' pitch'); near(Math.abs(area(e.poly)), Math.abs(area(o.eaves)), 0.02, say + ' area');
+      for (const p of [[1, 1], [6, 3], [11, 6], [3, 7], [6, 3.6]]) near(r.z(W(p)), o.z(p), 0.004, say + ' underside');
+      continue;
+    }
     near(Math.abs(area(e.poly)), Math.abs(area(f.poly)), 0.01, say + ' area'); near(model.z(e), was.model.z(f), 0.001, say + ' height');
     assert.equal((e.holes || []).length, c === 'floor' ? was.model.wells(f).length : 0, say + ' holes');
   }
@@ -87,6 +93,10 @@ test('nothing is drawn any differently from how the file had it', () => {
   for (const e of was.doc.els.values()) {
     if (!['wall', 'door', 'window', 'floor', 'roof', 'ceiling', 'column', 'beam', 'stair', 'railing', 'component'].includes(e.cat)) continue;
     const m = of(e.id), g = model.geo.get(m.id);
+    if (e.attach) { // the reader made a box of it, so it is drawn up to the roof here
+      const o = was.model.geo.get(e.id); near(model.volume(m.id), was.model.volume(e.id), 0.01 * was.model.volume(e.id), `wall ${e.id} volume`); near(g.box[5], o.box[5], 0.005, `wall ${e.id} top`); near(g.box[2], o.box[2], 1e-3, `wall ${e.id} base`);
+      continue;
+    }
     assert.ok(g?.came, `${e.cat} ${e.id} is drawn from the file`);
     if (e.cat === 'floor' || e.cat === 'column' || e.cat === 'beam') near(model.volume(m.id), was.model.volume(e.id), 0.02 * was.model.volume(e.id) + 1e-4, `${e.cat} ${e.id} volume`);
   }
@@ -103,6 +113,16 @@ test('a door goes where its wall goes, and flips in place', () => {
   const p = model.place(doc.get(d.id)), b2 = box(), turned = [0, 1].map(i => 2 * p.at[i] - (b0[i] + b0[i + 3]) / 2);
   near((b2[0] + b2[3]) / 2, turned[0], 1e-3, 'turned about its middle'); near((b2[1] + b2[4]) / 2, turned[1], 1e-3, 'turned about its middle');
   doc.cancel();
+});
+
+test('walls follow a roof from the file that nothing here can draw', () => {
+  const r = of(was.doc.of('roof').find(r => r.form !== 'flat').id), walls = doc.of('wall').filter(w => w.attach === r.id), tall = () => walls.map(w => model.volume(w.id)), v0 = tall();
+  assert.ok(walls.length >= 4 && walls.some(w => w.mesh) && walls.some(w => !w.mesh), 'some as drawn, some drawn here');
+  doc.begin('as drawn'); doc.set(r.id, { poly: undefined, slope: undefined, gables: undefined, form: undefined }); doc.flush();
+  tall().forEach((v, i) => near(v, v0[i], 0.004 * v0[i], 'the same under its triangles'));
+  doc.set(r.id, { mesh: { ...r.mesh, t: [0, 0, 0.5] } }); doc.flush();
+  tall().forEach((v, i) => assert.ok(v > v0[i] * 1.05, 'taller when it is lifted'));
+  doc.cancel(); tall().forEach((v, i) => near(v, v0[i], 1e-6, 'back again'));
 });
 
 test('a new door cuts an imported wall', () => {

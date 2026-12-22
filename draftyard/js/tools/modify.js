@@ -257,8 +257,8 @@ export class AttachTool extends Tool {
   constructor(app, o) { super(app, { name: 'attach', label: 'Attach walls', where: ANY, ...o }); }
   start() { this.ids = this.app.picked.filter(e => e.cat === 'wall').map(e => e.id); }
   prompt() { return 'Tap the roof the walls should run up to'; }
-  options() { return this.doc.of('roof').filter(r => r.poly).slice(0, 6).map(r => ({ kind: 'button', label: `${this.doc.typeOf(r).name}, ${this.doc.get(r.level)?.name}`, icon: 'roof', run: () => this.to(r.id) })); }
-  at(e) { return this.app.pointer.under(e).map(id => this.doc.get(id)).find(x => x.cat === 'roof' && x.poly); }
+  options() { return this.doc.of('roof').filter(r => r.poly || r.mesh).slice(0, 6).map(r => ({ kind: 'button', label: `${this.doc.typeOf(r).name}, ${this.doc.get(r.level)?.name}`, icon: 'roof', run: () => this.to(r.id) })); }
+  at(e) { return this.app.pointer.under(e).map(id => this.doc.get(id)).find(x => x.cat === 'roof' && (x.poly || x.mesh)); }
   move(e) { this.app.setHover(this.at(e)?.id ?? null); }
   up(e) { const r = this.at(e); if (r) this.to(r.id); }
   to(id) { this.app.edit('Attach walls', () => { for (const w of this.ids) this.doc.set(w, E.shaped({ attach: id })); }); this.app.setTool(null); this.app.select(this.ids); }

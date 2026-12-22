@@ -46,7 +46,7 @@ function head(app, els, name, sub, typed) {
   const { doc } = app, one = els[0], out = h('div.head');
   if (!typed) { out.append(h('div.what', h('div', h('b', name), sub && h('small', sub)))); return out; }
   const type = els.every(e => e.type === one.type) ? one.type : null;
-  out.append(h('div.what', h('div', h('b', name), one.src && h('small', app.model.geo.get(one.id)?.came || one.cat === 'room' ? 'As it is in the Revit file' : 'From the Revit file, changed since'))));
+  out.append(h('div.what', h('div', h('b', name), one.src && h('small', app.model.geo.get(one.id)?.came ? 'As drawn in the Revit file' : one.mesh === undefined && one.cat === 'wall' && one.attach ? 'From the Revit file, up to its roof' : 'From the Revit file'))));
   out.append(app.ui.typeButton({ of: doc.get(one.type).of, value: type, big: true, filter: t => sameGroup(doc.get(one.type), t), set: id => app.edit('Change type', () => { for (const e of els) doc.set(e.id, E.shaped({ type: id, ...(e.cat === 'door' || e.cat === 'window' ? { w: undefined, h: undefined } : {}), thick: undefined })); }) }));
   out.append(h('div.acts', button('Edit type', () => app.ui.editType(type || one.type), { ico: 'edit' }), button('All like this', () => app.run('all'))));
   return out;
