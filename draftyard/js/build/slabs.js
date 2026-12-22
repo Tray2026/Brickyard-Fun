@@ -1,0 +1,76 @@
+// Floors, ceilings and roofs: layers stacked down from a face.
+import { ccw, cross, dot, gaps, mad, sub, unit } from '../geom.js';
+import { INNER, OUTER } from '../mesh.js';
+
+/** Flat layers, `z` being the top of the first. */
+export function buildSlab(M, { poly, holes = [], z, layers }) {
+  const ring = ccw(poly), cut = holes.map(h => ccw(h).slice().reverse());
+  let top = z;
+  layers.forEach((y, i) => {
+    const last = i === layers.length - 1;
+    M.prism(ring, cut, top - y.t, top, y.m, { edges: false, kind: { top: i ? INNER : OUTER, bottom: last ? OUTER : INNER, side: OUTER } });
+    top -= y.t;
+  });
+  for (const r of [ring, ...cut]) {
+    M.path(r.map(p => [p[0], p[1], z]), true); M.path(r.map(p => [p[0], p[1], top]), true);
+    r.forEach((p, i) => { const o = r[(i + r.length - 1) % r.length], q = r[(i + 1) % r.length]; if (Math.abs(cross(unit(sub(p, o)), unit(sub(q, p)))) > 0.3) M.line([p[0], p[1], top], [p[0], p[1], z]); });
+  }
+  return top;
+}
+
+/** A pattern of lines over a polygon, `gap` apart both ways: ceiling tiles. */
+export function gridLines(M, ring, z, gap) {
+  const xs = ring.map(p => p[0]), ys = ring.map(p => p[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  for (const k of [0, 1]) {
+    const [lo, hi, a, b] = k ? [y0, y1, x0, x1] : [x0, x1, y0, y1], n = Math.floor((hi - lo) / gap), pad = (hi - lo - n * gap) / 2;
+    for (let i = 0; i <= n; i++) {
+      const c = lo + pad + i * gap, hits = [];
+      if (c <= lo + 1e-4 || c >= hi - 1e-4) continue;
+      ring.forEach((p, j) => { const q = ring[(j + 1) % ring.length], u = k ? [p[1], p[0]] : p, v = k ? [q[1], q[0]] : q; if (u[0] > c !== v[0] > c) hits.push(u[1] + (v[1] - u[1]) * (c - u[0]) / (v[0] - u[0])); });
+      hits.sort((p, q) => p - q);
+      for (let j = 0; j + 1 < hits.length; j += 2) M.line(k ? [hits[j], c, z] : [c, hits[j], z], k ? [hits[j + 1], c, z] : [c, hits[j + 1], z]);
+    }
+  }
+}
+
+/** A pitched roof from roofShape(), or a flat one. */
+export function buildRoof(M, shape, layers, trim) {
+  if (!shape.strips) {
+    const t = layers.reduce((s, y) => s + y.t, 0);
+    buildSlab(M, { poly: shape.eaves, z: shape.bottom + t, layers });
+    return;
+  }
+  const T = layers.reduce((s, y) => s + y.t, 0), k = shape.up / T, strips = shape.strips;
+  let hi = shape.up;
+  const at = (p, z) => [p[0], p[1], z];
+  // The parts of each strip's upper edge where its own side doesn't carry on above.
+  for (const s of strips) {
+    const v = sub(s.b1, s.a1), L = dot(v, v), t = p => dot(sub(p, s.a1), v) / L;
+    s.crest = L < 1e-8 ? [] : gaps(strips.filter(q => q.side === s.side && q !== s && Math.abs(q.z0 - s.z1) < 1e-5).map(q => [t(q.a0), t(q.b0)].sort((a, b) => a - b)).filter(([a, b]) => b > 1e-4 && a < 1 - 1e-4))
+      .filter(([a, b]) => b - a > 1e-3).map(([a, b]) => [mad(s.a1, v, a), mad(s.a1, v, b)]);
+  }
+  layers.forEach((y, i) => {
+    const h1 = hi, h0 = i === layers.length - 1 ? 0 : hi - y.t * k;
+    hi = h0;
+    const side = i === 0 ? y.m : trim || y.m;
+    for (const s of strips) {
+      if (s.gable) {
+        // The slab's edge up each rake, and along the top of a shed roof.
+        for (const [p, q, zp, zq] of [[s.a0, s.a1, s.z0, s.z1], [s.b1, s.b0, s.z1, s.z0], ...s.crest.map(([a, b]) => [a, b, s.z1, s.z1])])
+          if (Math.hypot(p[0] - q[0], p[1] - q[1]) > 1e-5) M.face([at(p, zp + h0), at(q, zq + h0), at(q, zq + h1), at(p, zp + h1)], side);
+        continue;
+      }
+      M.kind = i ? INNER : OUTER; M.face([at(s.a0, s.z0 + h1), at(s.b0, s.z0 + h1), at(s.b1, s.z1 + h1), at(s.a1, s.z1 + h1)], y.m);
+      M.kind = h0 ? INNER : OUTER; M.face([at(s.a1, s.z1 + h0), at(s.b1, s.z1 + h0), at(s.b0, s.z0 + h0), at(s.a0, s.z0 + h0)], y.m);
+      M.kind = OUTER;
+      if (Math.abs(s.z0 - shape.bottom) < 1e-6) M.face([at(s.a0, s.z0 + h0), at(s.b0, s.z0 + h0), at(s.b0, s.z0 + h1), at(s.a0, s.z0 + h1)], side);
+    }
+  });
+  for (const h of [0, shape.up]) for (const s of strips) {
+    if (Math.hypot(s.a1[0] - s.a0[0], s.a1[1] - s.a0[1]) > 1e-4) M.line(at(s.a0, s.z0 + h), at(s.a1, s.z1 + h));
+    if (Math.hypot(s.b1[0] - s.b0[0], s.b1[1] - s.b0[1]) > 1e-4) M.line(at(s.b0, s.z0 + h), at(s.b1, s.z1 + h));
+    for (const [p, q] of s.crest) M.line(at(p, s.z1 + h), at(q, s.z1 + h));
+    if (!s.gable && Math.abs(s.z0 - shape.bottom) < 1e-6) M.line(at(s.a0, s.z0 + h), at(s.b0, s.z0 + h));
+  }
+  for (const p of shape.eaves) M.line(at(p, shape.bottom), at(p, shape.bottom + shape.up));
+}
