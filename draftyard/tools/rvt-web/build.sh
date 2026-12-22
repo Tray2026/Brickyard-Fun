@@ -14,4 +14,5 @@ wasm-bindgen --target web --no-typescript --out-dir "$OUT" --out-name rvt \
 wasm-opt -Os --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
   --enable-mutable-globals --enable-reference-types --enable-multivalue \
   "$OUT/rvt_bg.wasm" -o "$OUT/rvt_bg.wasm"
+cp rvt-rs-LICENSE.txt rvt-rs-NOTICE.txt "$OUT"
 ls -l "$OUT"
