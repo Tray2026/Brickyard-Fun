@@ -144,7 +144,7 @@ export class UI {
   }
   /** The file to open in a zip: undefined if it has none, null if they changed their mind. */
   async fromZip(file) {
-    const { unzip } = await import('../io/zip.js'), list = (await unzip(file)).filter(f => /\.(rvt|rfa|rte|rft|draftyard)$/i.test(f.name));
+    const { unzip, worthOpening } = await import('../io/zip.js'), list = worthOpening(await unzip(file));
     if (!list.length) return undefined;
     const it = list.length === 1 ? list[0] : await askWhich('Open which file?', list.map(f => [f, f.name, f.size > 1e6 ? Math.round(f.size / 1e6) + ' MB' : Math.ceil(f.size / 1e3) + ' KB']));
     if (!it) return null;

@@ -18,6 +18,12 @@ export async function zip(name, blob, when = new Date()) {
   return new Blob([a, file, data, b, file, c], { type: 'application/zip' });
 }
 
+/** Which files of a zip to offer: its projects, without the backups Revit keeps beside them, or else its templates and families. */
+export function worthOpening(files) {
+  for (const kind of [/^(?!.*\.\d{4}\.rvt$).*\.(rvt|draftyard)$/i, /\.rvt$/i, /\.rte$/i, /\.(rfa|rft)$/i]) { const l = files.filter(f => kind.test(f.name)); if (l.length) return l; }
+  return [];
+}
+
 /** What is in a zip: [{name, size, open()}], where open unpacks that one file. */
 export async function unzip(file) {
   const broken = () => new Error('This zip is damaged, or not finished downloading.'), from = Math.max(0, file.size - 65557), tail = new DataView(await file.slice(from).arrayBuffer());
