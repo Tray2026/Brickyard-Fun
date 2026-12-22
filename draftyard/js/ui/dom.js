@@ -15,7 +15,7 @@ export function h(tag, props, ...kids) {
   put(el, kids);
   return el;
 }
-function put(el, kids) { for (const k of kids) if (Array.isArray(k)) put(el, k); else if (k !== null && k !== undefined && k !== false) el.append(k); }
+function put(el, kids) { for (const k of kids) if (Array.isArray(k)) put(el, k); else if (k !== null && k !== undefined && k !== false && k !== 0) el.append(k); }
 export const fill = (el, ...kids) => { el.replaceChildren(); put(el, kids); return el; };
 export { icon };
 

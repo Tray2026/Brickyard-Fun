@@ -32,7 +32,7 @@ export function dimsFor(app, pane, e) {
     const w = model.lines.get(e.id);
     if (!w) return out;
     const d = unit(sub(e.b, e.a)), n = left(d), L = dist(e.a, e.b), T = Math.max(w.l, w.r) * pane.cam.ppm;
-    out.push({ p: e.a, q: e.b, off: T + 26, v: L, set: v => stretch(app, e, v) });
+    out.push({ p: e.a, q: e.b, off: (T + 26) * (e.flip ? 1 : -1), v: L, set: v => stretch(app, e, v) }); // on the inside: the flip arrow has the outside
     const best = [null, null];
     for (const o of model.wallsAt(e.level)) {
       if (o.id === e.id) continue;
@@ -82,9 +82,10 @@ export function stretch(app, e, L) {
   if (!loose('b') && loose('a')) E.dragEnd(app, e.id, 'a', mad(e.b, d, -L)); else E.dragEnd(app, e.id, 'b', mad(e.a, d, L));
 }
 
-/** Draw them; returns where each number sits so it can be tapped. */
-export function drawDims(pen, dims, units) {
-  const hits = [], { c } = pen;
+/** Draw them; returns where each number sits so it can be tapped. Numbers slide along their line to keep off the grips and each other. */
+export function drawDims(pen, dims, units, grips = []) {
+  const hits = [], { c } = pen, busy = grips.map(g => gripAtPx(pen, g));
+  const clear = (at, w) => busy.every(b => Math.abs(b[0] - at[0]) > w / 2 + 15 || Math.abs(b[1] - at[1]) > 27) && hits.every(h => Math.abs(h.at[0] - at[0]) > (h.w + w) / 2 || Math.abs(h.at[1] - at[1]) > 24);
   for (const m of dims) {
     const a = pen.at(m.p), b = pen.at(m.q), L = dist(a, b);
     if (L < 3 || !isFinite(L)) continue;
@@ -93,7 +94,9 @@ export function drawDims(pen, dims, units) {
     pen.line([p, q], o);
     for (const x of [p, q]) { const t = unit([d[0] + n[0], d[1] + n[1]]); pen.line([mad(x, t, -4), mad(x, t, 4)], { color: theme.accent, w: 1.6 }); }
     const s = U.length(m.v, units); pen.font(13, 600);
-    const w = c.measureText(s).width, tight = L < (Math.abs(d[0]) > 0.7 ? w + 14 : 26), at = mad(mid(p, q), n, tight ? (Math.abs(d[0]) > 0.7 ? 15 : w / 2 + 12) * (m.off < 0 ? -1 : 1) : 0);
+    const w = c.measureText(s).width, tight = L < (Math.abs(d[0]) > 0.7 ? w + 14 : 26), base = mad(mid(p, q), n, tight ? (Math.abs(d[0]) > 0.7 ? 15 : w / 2 + 12) * (m.off < 0 ? -1 : 1) : 0);
+    let at = base;
+    if (!clear(base, w)) for (let k = 1; k < 9; k++) { const t = (k + 1 >> 1) * 13 * (k & 1 ? 1 : -1), side = tight ? 0 : Math.abs(t) > L / 2 - 8 ? (Math.abs(d[0]) > 0.7 ? 15 : w / 2 + 12) : 0, v = mad(mad(base, d, t), n, side); if (clear(v, w)) { at = v; break; } }
     c.fillStyle = theme.paper; c.globalAlpha = 0.9; c.beginPath(); c.roundRect(at[0] - w / 2 - 5, at[1] - 10, w + 10, 20, 4); c.fill(); c.globalAlpha = 1;
     pen.text(s, at, 13, { weight: 600, color: theme.accent });
     hits.push({ dim: m, at, w: Math.max(44, w + 14), h: 30 });
@@ -219,6 +222,11 @@ export function drawGrips(pen, grips, hot) {
     hits.push({ grip: g, at: p, r: g.tap ? 12 : 8 });
   }
   return hits;
+}
+/** What a press lands on: a grip or a number. Where they crowd, a number wins unless the press is on the grip itself. */
+export function handleAt(grips, dims, x, y, r) {
+  const g = gripAt(grips, x, y, r), d = dimAt(dims, x, y);
+  return g && d ? (dist([x, y], g.at) <= g.r ? g : d) : g || d || null;
 }
 export const gripAt = (hits, x, y, r) => { let best = null, d = Infinity; for (const h of hits) { const k = dist([x, y], h.at) - h.r; if (k < r && k < d) { d = k; best = h; } } return best; };
 export { categoryOf, nearest };

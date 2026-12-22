@@ -110,7 +110,7 @@ layout(location=0) in vec3 aA; layout(location=1) in vec3 aB; layout(location=2)
 uniform mat4 uVP; uniform vec3 uO,uF; uniform vec2 uRes,uZ; uniform float uW,uBias; uniform bool uPersp,uOwn;${STATE}
 flat out uint vF; flat out uint vId; out vec3 vP; flat out float vA;
 void main(){
-  uvec4 st=stateOf(aSlot); uint fl=aSlot>>24; vF=st.r; vId=(aSlot&0xFFFFFFu)+1u; vA=1.;
+  uvec4 st=stateOf(aSlot); uint fl=aSlot>>24; vF=st.r|((fl&2u)<<7); vId=(aSlot&0xFFFFFFu)+1u; vA=1.; // bit 256: a plan symbol, shown however deep
   gl_Position=vec4(2.,2.,2.,1.); vP=aA;
   if((st.r&1u)!=0u||(!uOwn&&(fl&7u&uSkip)!=0u)) return;
   vec4 a=uVP*vec4(aA,1.),b=uVP*vec4(aB,1.);
@@ -134,7 +134,7 @@ flat in uint vF; flat in uint vId; in vec3 vP; flat in float vA;
 uniform vec3 uInk,uAccent,uPaper,uF,uB0,uB1; uniform float uFar,uAlpha,uFade; uniform bool uCut,uBoxed,uFarAll; out vec4 o;
 void main(){
   if(uBoxed&&(any(lessThan(vP,uB0-.002))||any(greaterThan(vP,uB1+.002)))) discard;
-  float d=dot(vP,uF); if(uCut&&d>uFar+.002) discard;
+  float d=dot(vP,uF); if(uCut&&(vF&256u)==0u&&d>uFar+.002) discard;
   vec3 c=uInk; float a=uAlpha*vA;
   if((vF&8u)!=0u) a*=.35;
   if(uFade>0.) a*=1.-.7*clamp(d/uFade,0.,1.);
@@ -144,7 +144,7 @@ void main(){
 const LINE_ID = `#version 300 es
 precision highp float; precision highp int;
 flat in uint vF; flat in uint vId; in vec3 vP; flat in float vA; uniform vec3 uF,uB0,uB1; uniform float uFar; uniform bool uCut,uBoxed; out vec4 o;
-void main(){ if(uBoxed&&(any(lessThan(vP,uB0-.002))||any(greaterThan(vP,uB1+.002)))) discard; if(uCut&&dot(vP,uF)>uFar+.002) discard; o=vec4(float(vId&255u),float((vId>>8)&255u),float((vId>>16)&255u),255.)/255.; }`;
+void main(){ if(uBoxed&&(any(lessThan(vP,uB0-.002))||any(greaterThan(vP,uB1+.002)))) discard; if(uCut&&(vF&256u)==0u&&dot(vP,uF)>uFar+.002) discard; o=vec4(float(vId&255u),float((vId>>8)&255u),float((vId>>16)&255u),255.)/255.; }`;
 const DEPTH_FS = `#version 300 es
 precision highp float; precision highp int; in vec3 vP; flat in vec4 vC; flat in uint vF; flat in uint vH; flat in uint vId;
 uniform bool uBoxed; uniform vec3 uB0,uB1;

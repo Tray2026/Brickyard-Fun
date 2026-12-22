@@ -74,7 +74,11 @@ export class Pane {
   }
   fit(box) {
     this.toFit = false;
-    if (this.flat) this.cam.fit(box || this.extents(), 0.05);
+    if (this.flat) {
+      const b = box || this.extents();
+      if (!box && !this.view.crop && this.app.doc.count('grid') && !this.hides('grid')) { b[3] += this.isPlan ? 0.8 : 2; if (this.isPlan) b[2] += 0.8; } // room for the bubbles
+      this.cam.fit(b, 0.05);
+    }
     else this.cam.fit(box || this.app.model.box || [-6, -6, 0, 6, 6, 4], 1.12);
     this.app.invalidate();
   }

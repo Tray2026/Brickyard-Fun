@@ -44,7 +44,7 @@ export class FlatCam {
 }
 
 export class OrbitCam {
-  constructor() { Object.assign(this, { t: [0, 0, 1], yaw: -Math.PI / 4, pitch: 0.55, dist: 25, fov: 40 * Math.PI / 180, ortho: false, w: 100, h: 100, near: 0.05, far: 500, mirror: false }); this.aim(); }
+  constructor() { Object.assign(this, { t: [0, 0, 1], yaw: Math.PI / 4, pitch: 0.5, dist: 25, fov: 40 * Math.PI / 180, ortho: false, w: 100, h: 100, near: 0.05, far: 500, mirror: false }); this.aim(); }
   /** yaw turns about z (0 looks north); pitch is how far down it looks. */
   aim() {
     const c = Math.cos(this.pitch), s = Math.sin(this.pitch);

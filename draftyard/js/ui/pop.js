@@ -84,7 +84,7 @@ export function note(text, action, { bad } = {}) {
   const shut = () => { el.classList.remove('up'); };
   if (action) el.append(button(action.label, () => { shut(); action.run(); }, { cls: 'plain' }));
   if (bad) el.append(button('Dismiss', shut, { ico: 'close', cls: 'only' }));
-  el.showPopover?.call; void el.offsetWidth; el.classList.add('up');
+  void el.offsetWidth; el.classList.add('up'); note.hide = shut;
   clearTimeout(noteTimer); noteTimer = setTimeout(shut, bad ? 12000 : action ? 7000 : 3200);
 }
 

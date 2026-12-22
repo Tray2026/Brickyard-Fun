@@ -83,7 +83,7 @@ export function parseLength(text, u = 'mm') {
 export function step(u, pxPerMetre) {
   const list = imperial(u) ? [12 * FT, 4 * FT, FT, 6 * IN, IN, IN / 4] : [1, 0.5, 0.1, 0.05, 0.01, 0.005];
   let best = list[0];
-  for (const s of list) if (s * pxPerMetre >= 7) best = s;
+  for (const s of list) if (s * pxPerMetre >= 4) best = s;
   return best;
 }
 

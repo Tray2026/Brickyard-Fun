@@ -269,6 +269,14 @@ export class SlabTool extends PointTool {
   constructor(app, o) { super(app, { label: NOUN[o.name], want: Infinity, band: true, ...o }); }
   get mode() { return this.memo('mode', this.name === 'ceiling' ? 'room' : 'all'); }
   get picks() { return this.mode === 'all' || this.mode === 'room'; }
+  /** Until a type is chosen: a ground slab where nothing is underneath, a floor on joists where something is. */
+  start() {
+    const { app, doc } = this;
+    if (this.name !== 'floor' || app.types.floor) return;
+    const z = doc.z(app.active.level), t = doc.levels().some(l => l.z < z - 1 && this.model.wallsAt(l.id).length) ? null : doc.types('floor').find(t => /ground|slab/i.test(t.name) && !t.site && t.layers?.some(y => y.role === 'insulation'));
+    this.auto = t?.id;
+  }
+  typeFor(of, f) { return (!this.app.types.floor && of === 'floor' && this.auto && this.doc.get(this.auto)) || super.typeFor(of, f); }
   prompt() {
     if (this.picks) return this.none ? 'No walls close off this spot. Draw the outline instead' : this.mode === 'all' ? 'Tap inside the building to follow its walls' : 'Tap inside a room';
     if (this.mode === 'rect') return this.from ? 'Tap the opposite corner' : 'Tap one corner, or drag across';

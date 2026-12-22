@@ -3,7 +3,7 @@ import { categoryOf } from '../catalog.js';
 import { hitAt } from '../draw2d.js';
 import * as E from '../edit.js';
 import { dist, dot, left, mad, mid, nearest, sub, unit } from '../geom.js';
-import { boxGrips, dimAt, dimsFor, drawDims, drawGrips, gripAt, gripsFor } from '../handles.js';
+import { boxGrips, dimsFor, drawDims, drawGrips, gripAt, gripsFor, handleAt } from '../handles.js';
 import { HOSTED } from '../model.js';
 import { wallNear } from '../snap.js';
 import { theme } from '../theme.js';
@@ -44,8 +44,8 @@ export class SelectTool extends Tool {
     this.pane = e.pane;
     const p = this.press = { x: e.x, y: e.y, e };
     if (this.shown !== e.pane) return;
-    const reach = e.touch ? 17 : 5, g = gripAt(this.grips, e.x, e.y, reach), d = dimAt(this.dims, e.x, e.y);
-    if (g) p.grip = g.grip; else if (d) p.dim = d.dim;
+    const reach = e.touch ? 17 : 5, h = handleAt(this.grips, this.dims, e.x, e.y, reach);
+    if (h?.grip) p.grip = h.grip; else if (h) p.dim = h.dim;
   }
   move(e) {
     if (!this.press) { this.hoverAt(e); return; }
@@ -55,7 +55,7 @@ export class SelectTool extends Tool {
     this.app.invalidate('ink');
   }
   hoverAt(e) {
-    const { app } = this, on = this.shown === e.pane && (gripAt(this.grips, e.x, e.y, 5) || dimAt(this.dims, e.x, e.y));
+    const { app } = this, on = this.shown === e.pane && handleAt(this.grips, this.dims, e.x, e.y, 5);
     const hot = on?.grip ? key(on.grip) : null;
     if (hot !== this.hot) { this.hot = hot; app.invalidate('ink'); }
     if (on) { app.setHover(null); app.els.ink.style.cursor = 'pointer'; app.emit('tip', on.grip?.tip || ''); return; }
@@ -257,8 +257,9 @@ export class SelectTool extends Tool {
     this.shown = pane; this.grips = []; this.dims = [];
     const e = app.sel.size === 1 ? app.picked[0] : null;
     if (e && !e.pin && this.act !== 'marquee') {
-      if (!e.mesh || e.a || e.poly || e.at) this.dims = drawDims(pen, dimsFor(app, pane, e), this.units);
-      if (this.act !== 'shift') this.grips = drawGrips(pen, gripsFor(app, pane, e), this.hot);
+      const grips = this.act === 'shift' ? [] : gripsFor(app, pane, e);
+      if (!e.mesh || e.a || e.poly || e.at) this.dims = drawDims(pen, dimsFor(app, pane, e), this.units, grips);
+      this.grips = drawGrips(pen, grips, this.hot);
     } else if (!app.sel.size && !pane.flat && pane.view.box) this.grips = drawGrips(pen, boxGrips(app, pane.view), this.hot);
     if (this.cur) { drawGuides(pen, this.cur); if (this.cur.kind) drawSnap(pen, this.cur); }
     if (this.box) {

@@ -277,6 +277,7 @@ export class App {
       if (d.draw || d.hover || cuts || this.loupe) p.draw();
     }
     this.geoIds.clear(); this.geoGone.clear();
+    if (d.draw) this.emit('drawn');
     this.drawInk();
     this.took = performance.now() - t0;
     if (this.uiDirty) { this.uiDirty = false; this.emit('doc'); }

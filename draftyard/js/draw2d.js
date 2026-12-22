@@ -163,7 +163,7 @@ function upright(pen, pane, app) {
     pen.line([[q[0] - r, q[1] - r * 1.5], [q[0] + r, q[1] - r * 1.5], [q[0], q[1]]], { close: true, w: 1.2, color: c, fill: theme.paper });
     const ink = c === theme.note ? theme.ink : c;
     pen.text(l.name, [q[0] + 12, q[1] - px * 0.75], px, { align: 'left', weight: 600, color: ink, plate: true, id: l.id });
-    pen.text((l.z >= 0 ? '+' : '') + U.length(l.z, units), [q[0] + 12, q[1] + px * 0.62], px * 0.9, { align: 'left', color: ink === theme.ink ? theme.faint : ink, plate: true, id: l.id });
+    pen.text((Math.abs(l.z) < 5e-4 ? '±' : l.z > 0 ? '+' : '') + U.length(l.z, units), [q[0] + 12, q[1] + px * 0.62], px * 0.9, { align: 'left', color: ink === theme.ink ? theme.faint : ink, plate: true, id: l.id });
   }
   if (!pane.hides('grid')) for (const g of doc.of('grid')) if (pane.shows(g)) {
     const x = gridX(g, pane);
