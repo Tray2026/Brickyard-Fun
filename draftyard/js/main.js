@@ -17,6 +17,10 @@ try {
   window.draftyard = app;
   const q = new URLSearchParams(location.search), was = reopened();
   if (was) ui.openSaved(was); else if (q.has('sample')) ui.sample();
+  // Shown inside Claude, a new version reloads the page: carry on with the same project.
+  const hot = window.claude?.hot, back = d => { if (d?.open && ui.atHome) ui.openSaved(d.open); };
+  hot?.snapshot?.(() => ({ open: ui.atHome ? null : ui.id }));
+  if (hot?.ready) hot.ready(back); else back(hot?.data);
   // Double-clicking a .rvt or .draftyard file, where Draftyard is installed as an app.
   window.launchQueue?.setConsumer(async p => { if (p.files?.length) ui.openFile(await p.files[0].getFile()); });
   if ('serviceWorker' in navigator && window.top === window && (location.protocol === 'https:' || q.has('offline'))) offline(ui);

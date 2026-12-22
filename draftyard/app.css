@@ -223,6 +223,7 @@ dialog footer button:not(.go):not(.danger) { background: var(--hover); padding: 
 @media (hover: hover) { #note button:hover:not(:disabled) { background: none; } }
 
 /* ---- Type picker, dialogs' insides ---- */
+.which { display: grid; gap: 4px; } .which button { justify-content: space-between; gap: 12px; min-height: 46px; padding: 0 12px; background: var(--hover); white-space: normal; text-align: left; overflow-wrap: anywhere; } .which small { color: var(--mut); white-space: nowrap; }
 .pick { display: grid; gap: 8px; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 6px; }
 .cards button { flex-direction: column; justify-content: flex-start; height: auto; padding: 8px 6px; gap: 6px; font-size: 13px; line-height: 1.2; white-space: normal; text-align: center; border: 1px solid transparent; }

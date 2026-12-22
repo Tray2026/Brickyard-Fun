@@ -517,13 +517,12 @@ export async function exportIfc(app, { progress, dialog, give, note }) {
     const r = await writeIfc(doc, model, { tell: async k => { p.set('Describing the building', k); await new Promise(f => setTimeout(f)); if (stop) throw new Error('stopped'); } });
     const blob = new Blob(r.parts, { type: 'application/x-step' }), file = clean(doc.project.name) + '.ifc', size = blob.size < 1e6 ? Math.max(1, Math.round(blob.size / 1e3)) + ' KB' : (blob.size / 1e6).toFixed(1) + ' MB';
     p.done();
-    const save = async () => { if (await give(blob, file) === 'saved') note('Saved to your downloads'); };
     const order = Object.keys(CATEGORIES);
     dialog('IFC file ready', h('div.stack', [
       h('p', `${file}, ${size}. In Revit, open it with File › Open › IFC, or link it with Insert › Link IFC.`),
       h('div.tally', Object.entries(r.counts).sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0])).map(([c, n]) => h('div', h('b', n.toLocaleString()), h('span', (n === 1 ? CATEGORIES[c].one : CATEGORIES[c].name).toLowerCase())))),
       r.shapes ? h('p.quiet', `Walls, floors, ceilings, columns, beams and rooms go as real ones, with their layers and openings. ${plural(r.shapes, 'other thing')} ${r.shapes === 1 ? 'goes' : 'go'} as ${r.shapes === 1 ? 'a plain shape' : 'plain shapes'} with the right name, type and category.`) : null,
       h('p.quiet', 'Views, dimensions and notes stay here: IFC holds the building, not the drawings.'),
-    ]), [{ label: 'Close' }, { label: 'Save', primary: true, run: save }]);
+    ]), [{ label: 'Close' }, { label: 'Save', primary: true, run: () => { give(blob, file); } }]);
   } catch (e) { p.done(); if (e.message !== 'stopped') throw e; }
 }

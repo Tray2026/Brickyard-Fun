@@ -68,6 +68,11 @@ export function dialog(title, content, buttons = [{ label: 'Close' }], { cls = '
 }
 /** Ask yes or no; resolves to whether they said yes. */
 export const confirm = (title, text, yes = 'Yes', { danger } = {}) => new Promise(done => { let said = false; dialog(title, h('p', text), [{ label: 'Cancel' }, { label: yes, primary: !danger, danger, run: () => { said = true; } }], { cls: 'small', onclose: () => done(said) }); });
+/** Ask for one of a few things: [value, name, small print]. Resolves to the value, or null. */
+export const askWhich = (title, list) => new Promise(done => {
+  let said = null;
+  const shut = dialog(title, h('div.which', list.map(([v, name, more]) => h('button', { type: 'button', onclick: () => { said = v; shut(); } }, h('span.what', name), more && h('small', more)))), [{ label: 'Cancel' }], { cls: 'small', onclose: () => done(said) });
+});
 /** Ask for one line of text; resolves to it, or null. */
 export const askText = (title, value = '', label = 'Name', yes = 'OK') => new Promise(done => {
   let said = null;

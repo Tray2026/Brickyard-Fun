@@ -1,6 +1,8 @@
 // Reading and writing files: Draftyard's own format, and working out what
 // somebody has given us to open.
 import { Doc } from '../doc.js';
+import { note } from '../ui/pop.js';
+import { zip } from './zip.js';
 
 const MAGIC = 'DRAFTYARD1\n', enc = new TextEncoder(), dec = new TextDecoder();
 const through = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
@@ -34,18 +36,35 @@ export function kindOf(bytes, name = '') {
   return 'other';
 }
 export const WHAT_IT_IS = {
-  ifc: 'This is an IFC file. Draftyard can write IFC but can’t open it yet.', zip: 'This is a zip file. Unzip it first, then open the Revit file inside.', dwg: 'This is an AutoCAD drawing. Draftyard opens Revit files (.rvt) and its own projects.',
+  ifc: 'This is an IFC file. Draftyard can write IFC but can’t open it yet.', zip: 'There is no Revit file (.rvt) or Draftyard project in this zip.', dwg: 'This is an AutoCAD drawing. Draftyard opens Revit files (.rvt) and its own projects.',
   other: 'Draftyard can’t open this kind of file. It opens Revit files (.rvt) and its own projects (.draftyard).',
 };
 
+// Shown inside Claude, a page can't start a download: it has to ask, and only common kinds of file are let through.
+const asking = globalThis.claude?.use ? globalThis.claude.use('downloads').catch(() => null) : null;
+
 /** Hand a file to the person: the share sheet where fingers rule, a download elsewhere. */
 export async function give(blob, name) {
+  if (asking) { await ask(blob, name); return; }
   const file = new File([blob], name, { type: blob.type || 'application/octet-stream' }), touch = matchMedia('(pointer: coarse)').matches && !matchMedia('(hover: hover)').matches;
-  if (touch && navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file] }); return 'shared'; } catch (e) { if (e.name === 'AbortError') return 'stopped'; } }
+  if (touch && navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; } }
   const a = document.createElement('a'), url = URL.createObjectURL(file);
   a.href = url; a.download = name; document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
-  return 'saved';
+  note('Saved to your downloads');
+}
+async function ask(blob, name) {
+  const plain = /\.(png|csv)$/i.test(name), ifc = /\.ifc$/i.test(name);
+  try {
+    const saver = await Promise.race([asking, new Promise(r => setTimeout(r, 8000, null))]);
+    if (!saver) throw new Error('Saving is not offered here');
+    await saver.save({ filename: plain ? name : name.replace(/\.[^.]+$/, '') + '.zip', data: plain ? blob : await zip(name, blob) });
+    if (!plain) note(ifc ? 'Saved as a zip. Unzip it, then open the IFC file in Revit' : 'Saved as a zip, which Draftyard opens as it is');
+  } catch (e) {
+    if (e?.code === 'declined') return;
+    console.warn('Could not save', e);
+    note(e?.code === 'rate_limited' ? 'That was too soon. Try again in a moment' : 'This page isn’t allowed to save files here', null, { bad: true });
+  }
 }
 /** Ask for a file. No type filter: iPad greys out .rvt files if there is one. */
 export const choose = () => new Promise(done => { const i = document.createElement('input'); i.type = 'file'; i.style.display = 'none'; i.onchange = () => { done(i.files[0] || null); i.remove(); }; i.oncancel = () => { done(null); i.remove(); }; document.body.append(i); i.click(); });

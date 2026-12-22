@@ -15,7 +15,7 @@ import { clean, control, h, row } from './dom.js';
 import { cmd, cubes, footBar, toolOptions, topBar, viewTabs } from './frame.js';
 import { homeScreen } from './home.js';
 import * as P from './panels.js';
-import { ask, askText, confirm, dialog, menu, note, progress } from './pop.js';
+import { ask, askText, askWhich, confirm, dialog, menu, note, progress } from './pop.js';
 import { propsPanel, typeButton } from './props.js';
 import { SCHEDULES, csvOf, tables } from './table.js';
 
@@ -135,11 +135,22 @@ export class UI {
     try {
       const head = new Uint8Array(await file.slice(0, 64).arrayBuffer()), kind = kindOf(head, file.name);
       if (kind === 'revit') { await this.openRevit(file); return; }
+      if (kind === 'zip') { const inner = await this.fromZip(file); if (inner !== undefined) { if (inner) await this.openFile(inner); return; } }
       if (kind !== 'draftyard') { dialog('Can’t open ' + file.name, h('p', WHAT_IT_IS[kind]), [{ label: 'OK', primary: true }], { cls: 'small' }); return; }
       await this.save(true);
       const p = await unpack(new Uint8Array(await file.arrayBuffer()));
       this.start(p.doc, { ...p.meta, ui: p.ui }, undefined, true);
     } catch (e) { console.error(e); dialog('Can’t open ' + file.name, h('p', e.message || String(e)), [{ label: 'OK', primary: true }], { cls: 'small' }); }
+  }
+  /** The file to open in a zip: undefined if it has none, null if they changed their mind. */
+  async fromZip(file) {
+    const { unzip } = await import('../io/zip.js'), list = (await unzip(file)).filter(f => /\.(rvt|rfa|rte|rft|draftyard)$/i.test(f.name));
+    if (!list.length) return undefined;
+    const it = list.length === 1 ? list[0] : await askWhich('Open which file?', list.map(f => [f, f.name, f.size > 1e6 ? Math.round(f.size / 1e6) + ' MB' : Math.ceil(f.size / 1e3) + ' KB']));
+    if (!it) return null;
+    const wait = progress('Unpacking ' + it.name);
+    wait.set('From ' + file.name);
+    try { return await it.open(); } finally { wait.done(); }
   }
   async openRevit(file) {
     const { importRevit } = await import('../io/rvt.js');
@@ -148,11 +159,10 @@ export class UI {
   async saveCopy() {
     const { app } = this;
     app.tool?.drop();
-    const r = await give(await pack(app.doc, { ui: app.uiState(), meta: app.meta && { source: app.meta.source, report: app.meta.report } }), clean(app.doc.project.name) + '.draftyard');
-    if (r === 'saved') note('Saved to your downloads');
+    await give(await pack(app.doc, { ui: app.uiState(), meta: app.meta && { source: app.meta.source, report: app.meta.report } }), clean(app.doc.project.name) + '.draftyard');
   }
   async exportIfc() { const { exportIfc } = await import('../io/ifc.js'); await exportIfc(this.app, { progress, dialog, note, give }); }
-  async csv(id = this.app.active.viewId) { const r = await give(new Blob([csvOf(this.app, id)], { type: 'text/csv' }), `${clean(this.app.doc.project.name)} - ${clean(this.app.doc.get(id).name)}.csv`); if (r === 'saved') note('Saved to your downloads'); }
+  async csv(id = this.app.active.viewId) { await give(new Blob([csvOf(this.app, id)], { type: 'text/csv' }), `${clean(this.app.doc.project.name)} - ${clean(this.app.doc.get(id).name)}.csv`); }
   async report() { const { showReport } = await import('../io/rvt.js'); showReport(this.app, this.app.meta.report, { dialog }); }
   drops() {
     let deep = 0;
