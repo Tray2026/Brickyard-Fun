@@ -3,12 +3,13 @@
 // furniture somewhere out of the way, which Revit's own views are cropped to
 // leave out. Fitted to all of it, a view would show specks.
 
-const REACH = 8; // metres of empty ground that keep two groups apart
+const REACH = 5; // metres: gaps up to this never part a group, and gaps of twice it always do
 // How much more of each says "this is the building". What stands around a building says nothing.
 const TELLS = { roof: 2, room: 2, stair: 1.5, door: 1.5, window: 1.5, planting: 0, entourage: 0, site: 0 };
 
 /**
- * The things that stand together, likeliest building first: [{box, items, score}].
+ * The things that stand together, likeliest building first: [{box, items, score, built}],
+ * where `built` tells what could be a building from furniture and the like standing about.
  * Each item is {box: [x0, y0, z0, x1, y1, z1], cat}.
  */
 export function groupsOf(items) {
@@ -29,14 +30,16 @@ export function groupsOf(items) {
     for (let k = 0; k < 3; k++) { g.box[k] = Math.min(g.box[k], box[k]); g.box[k + 3] = Math.max(g.box[k + 3], box[k + 3]); }
   });
   // A few of many kinds says more than hundreds of one: a sample yard is long on walls and short on doors.
-  return [...out.values()].map(({ box, items, n }) => ({ box, items, score: [...n].reduce((s, [cat, k]) => s + (TELLS[cat] ?? 1) * Math.log2(1 + k), 0) })).sort((a, b) => b.score - a.score || b.items - a.items);
+  return [...out.values()].map(({ box, items, n }) => ({ box, items, built: n.has('wall') && ['roof', 'floor', 'door', 'room'].some(c => n.has(c)), score: [...n].reduce((s, [cat, k]) => s + (TELLS[cat] ?? 1) * Math.log2(1 + k), 0) })).sort((a, b) => b.score - a.score || b.items - a.items);
 }
 
-const wide = b => Math.max(b[3] - b[0], b[4] - b[1]);
-/** The building, if other things stand so far off that a view of everything would lose it: {box, items, others, apart}. */
+const wide = b => Math.max(b[3] - b[0], b[4] - b[1]), ground = b => (b[3] - b[0]) * (b[4] - b[1]);
+/** The building, if a view of everything would lose it among other things: {box, items, others, apart}. */
 export function mainGroup(items) {
   const [best, ...rest] = groupsOf(items);
   if (!rest.length) return null;
-  const all = rest.reduce((b, { box }) => b.map((v, k) => k < 3 ? Math.min(v, box[k]) : Math.max(v, box[k])), best.box);
-  return wide(all) > 4 * wide(best.box) + 60 ? { box: best.box, items: best.items, others: rest.length, apart: wide(all) } : null;
+  const over = l => l.reduce((b, { box }) => b.map((v, k) => k < 3 ? Math.min(v, box[k]) : Math.max(v, box[k])), best.box), all = over(rest);
+  // Far away, anything else is left out. Nearby, only what is plainly no building, where it would make the building look small.
+  const far = wide(all) > 4 * wide(best.box) + 60, box = far ? best.box : over(rest.filter(g => g.built || g.score > best.score / 2));
+  return far || (best.built && ground(all) > 1.3 * ground(box)) ? { box, items: best.items, others: rest.length, apart: wide(all) } : null;
 }

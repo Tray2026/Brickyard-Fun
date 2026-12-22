@@ -10,7 +10,17 @@ const STAGES = {
   'saved-graphics': ['Reading shapes', 0.6, 0.7], 'saved-meshes': ['Reading shapes', 0.7, 0.85], 'partition-recovery': ['Picking up what was missed', 0.85, 0.88], meshes: ['Cutting openings and drawing edges', 0.88, 0.95], sort: ['Putting the building together', 0.95, 1],
 };
 
+// The smallest program with 128-bit instructions in it, which the reader is made with.
+const PROBE = [0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11];
+/** Why this browser can't run the reader, or null if it can. */
+export function cannotRead(W = globalThis.WebAssembly) {
+  if (!W) return 'This browser has WebAssembly turned off, which reading Revit files needs. On iPhone and iPad, Lockdown Mode does that.';
+  return W.validate(new Uint8Array(PROBE)) ? null : 'This browser is too old to read Revit files. It takes Safari 16.4 or later (iPadOS 16.4, from 2023), or Chrome, Edge or Firefox from 2021 on.';
+}
+
 export async function importRevit(ui, file, { progress, dialog, note }) {
+  const no = cannotRead();
+  if (no) { dialog('Can’t read ' + file.name, h('p', no), [{ label: 'OK', primary: true }], { cls: 'small' }); return; }
   const { app } = ui, key = 'rvt' + Date.now().toString(36);
   let worker, stop, picture = null;
   const wait = progress('Opening ' + file.name, () => { worker?.terminate(); stop(null); });
@@ -78,7 +88,7 @@ export function showReport(app, r, { dialog }) {
   if (veil) out.push(h('li', `${plural(veil, 'item')} ${are(veil)} only an outline: a stair, or something with other things inside the space it takes up.`));
   if (own) out.push(h('li', `${plural(own, 'door, window, railing or plant', 'doors, windows, railings and plants')} ${are(own)} in the right place and size, but drawn by Draftyard. Check which side doors are hung.`));
   if (spot) out.push(h('li', `${plural(spot, 'light')} ${are(spot)} marked where ${spot === 1 ? 'it hangs' : 'they hang'}. The file gives the space they light, not the fitting.`));
-  if (r.apart) out.push(h('li', 'Other things in the file stand a long way from the building. Views show the building; press Fit twice to see everything.'));
+  if (r.apart) out.push(h('li', 'Other things in the file stand apart from the building. Views show the building; press Fit twice to see everything.'));
   if (r.shapeless) out.push(h('li', `${plural(r.shapeless, 'item')} had no shape to read and ${r.shapeless === 1 ? 'was' : 'were'} left out.`));
   if (r.rooms) out.push(h('li', `${plural(r.rooms, 'room')} had no outline and no walls around ${r.rooms === 1 ? 'it' : 'them'}.`));
   for (const s of r.skipped || []) if (WHY[s.reason] && s.count) out.push(h('li', WHY[s.reason](s.count) + (s.phase ? ` (${s.phase})` : '') + ' were left out.'));

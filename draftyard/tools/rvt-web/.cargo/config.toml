@@ -1,2 +1,3 @@
+# simd128: searching and unpacking go 16 bytes at a time. Every browser since 2023 has it.
 [target.wasm32-unknown-unknown]
-rustflags = ["-C", "link-arg=-zstack-size=4194304"]
+rustflags = ["-C", "link-arg=-zstack-size=4194304", "-C", "target-feature=+simd128"]

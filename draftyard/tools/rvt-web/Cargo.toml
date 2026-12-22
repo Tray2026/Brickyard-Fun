@@ -17,8 +17,8 @@ wasm-bindgen = "=0.2.118"
 js-sys = "=0.3.95"
 
 # The crate as published, but for rvt-memory.patch: large files are read a piece
-# at a time and unpacked in place, which more than halves the memory they take.
-# vendor.sh puts it there.
+# at a time and unpacked in place, which more than halves the memory they take,
+# and what several steps ask for is worked out once. vendor.sh puts it there.
 [patch.crates-io]
 rvt = { path = "vendor/rvt" }
 
@@ -28,3 +28,9 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Small, but for the two that do most of the work.
+[profile.release.package.memchr]
+opt-level = 3
+[profile.release.package.miniz_oxide]
+opt-level = 3

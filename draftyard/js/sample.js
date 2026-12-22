@@ -92,7 +92,7 @@ export function sampleHouse(doc, units = 'mm') {
   }
   const scale = imperial(units) ? 48 : 50;
   doc.add({ cat: 'view', kind: 'section', name: 'Section A', mark: 'A', a: p(19, -3), b: p(19, 46), side: 1, far: 14 * k, scale, detail: 'fine', style: 'shaded' });
-  doc.add({ cat: 'view', kind: 'section', name: 'Section B', mark: 'B', a: p(-3, 9.5), b: p(43, 9.5), side: 1, far: 16 * k, scale, detail: 'fine', style: 'shaded' });
+  doc.add({ cat: 'view', kind: 'section', name: 'Section B', mark: 'B', a: p(-3, 9.5), b: p(42.4, 9.5), side: 1, far: 16 * k, scale, detail: 'fine', style: 'shaded' });
   doc.set(made.v3, { cam: { t: [5 * k / 0.3, 6.4 * k / 0.3, 2], yaw: -2.28, pitch: 0.33, dist: 24.5 * k / 0.3 } });
   return { ...made, start: plans[0].id };
 }

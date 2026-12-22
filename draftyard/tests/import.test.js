@@ -159,3 +159,10 @@ test('units are read from how the project writes lengths', () => {
   assert.deepEqual(['millimeters', 'centimeters', 'meters', 'feetFractionalInches', 'feet', 'fractionalInches'].map(u), ['mm', 'cm', 'm', 'ft', 'ft', 'in']);
   assert.equal(unitsOf({}), null);
 });
+
+test('a browser that can’t run the reader is told why', async () => {
+  const { cannotRead } = await import('../js/io/rvt.js');
+  assert.equal(cannotRead(), null, 'this one can');
+  assert.match(cannotRead(null), /Lockdown Mode/);
+  assert.match(cannotRead({ validate: () => false }), /too old/);
+});

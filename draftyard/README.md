@@ -9,7 +9,7 @@ offline. Projects are kept in the browser; File → Save a copy writes a `.draft
 
 ## Opening Revit files
 
-A file is read on your own device and is never uploaded. Revit's format isn't published, so reading it
+A file is read on your own device and is never uploaded; it can be in a zip. Revit's format isn't published, so reading it
 is a best effort by [rvt-rs](https://github.com/DrunkOnJava/rvt-rs), and how much comes across depends
 on the version that saved the file:
 
@@ -20,6 +20,10 @@ on the version that saved the file:
 | Revit 2026–2027 | Experimental |
 | Before 2008 | Not read |
 | Families (`.rfa`) | What is in them is listed, but their shape isn't read |
+
+Reading takes Safari 16.4 or later, or Chrome, Edge or Firefox from 2021 on, and a few seconds for every
+20 MB. Big files need a lot of memory (about 800 MB for one of 140 MB), so a tablet may not manage what a
+computer can.
 
 Grids, sheets, saved views, dimensions, tags, text, links and which side doors are hung aren't read.
 After opening a file, File → What came across says what was and wasn't.
@@ -41,7 +45,7 @@ there). `node tests/fixture.mjs` remakes the file the import tests use.
 ## Licences
 
 - [rvt-rs](https://github.com/DrunkOnJava/rvt-rs) 0.29.0, Apache License 2.0, with the changes in
-  `tools/rvt-web/rvt-memory.patch`, which make it use less memory. See `rvt/rvt-rs-LICENSE.txt` and
+  `tools/rvt-web/rvt-memory.patch`, which make it use less memory and time. See `rvt/rvt-rs-LICENSE.txt` and
   `rvt/rvt-rs-NOTICE.txt`.
 - [earcut](https://github.com/mapbox/earcut) 3.0.1, ISC License, in `js/lib/earcut.js`.
 - [Barlow](https://github.com/jpt/barlow), SIL Open Font License 1.1. See `fonts/Barlow-OFL.txt`.

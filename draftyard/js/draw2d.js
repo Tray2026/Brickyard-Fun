@@ -24,6 +24,7 @@ export class Pen {
   }
   circle(p, r, { color = theme.ink, w = 1, fill, id } = {}) { const { c } = this; c.beginPath(); c.arc(p[0], p[1], r, 0, TAU); if (fill) { c.fillStyle = fill; c.fill(); } if (w) { c.strokeStyle = color; c.lineWidth = w; c.stroke(); } if (id !== undefined) this.hits.push({ id, p, r }); }
   font(px, weight = 400) { this.c.font = `${weight} ${px.toFixed(1)}px ${theme.font}`; }
+  wide(s, px, weight) { this.font(px, weight); return this.c.measureText(s).width; }
   /** Text centred on a point, optionally turned, on a plate of paper so lines don't run through it. */
   text(s, p, px, { color = theme.ink, weight = 400, turn = 0, plate = false, align = 'center', id, base = 'middle' } = {}) {
     if (px < 4.5) return;
@@ -76,15 +77,19 @@ function plan(pen, pane, app) {
     for (const [p, k, on] of [[a, -1, (g.ends ?? 2) & 1], [b, 1, (g.ends ?? 2) & 2]]) if (on) bubble(pen, mad(p, d, r * k), r, g.name, c, g.id);
   }
   if (!pane.hides('stair')) for (const s of doc.of('stair')) if (!s.mesh && pane.shows(s)) stairMark(pen, pane, s, model, doc);
-  if (!pane.hides('room')) for (const r of doc.of('room')) if (r.level === lv && pane.shows(r)) {
-    const region = model.regions.get(r.id), p = pen.at(r.tag || (region ? labelPoint(region) : r.at));
+  const taken = []; // where names are already, biggest rooms first, so that none runs into another
+  if (!pane.hides('room')) for (const { r, region } of doc.of('room').filter(r => r.level === lv && pane.shows(r)).map(r => ({ r, region: model.regions.get(r.id) })).sort((a, b) => (b.region?.area || 0) - (a.region?.area || 0))) {
+    const p = pen.at(r.tag || (region ? labelPoint(region) : r.at));
     if (p[0] < -200 || p[1] < -200 || p[0] > rect.w + 200 || p[1] > rect.h + 200) continue;
     const px = clampPx(pen.mm(3), 9.5, 17), c = pen.color(r.id), area = region ? U.area(region.area, doc.units) : 'Not enclosed';
     const room = region ? Math.sqrt(region.area) * pane.cam.ppm : 80;
     if (px < 5 || room < 26) continue;
-    const s = Math.min(px, room / 5.2);
-    pen.text(r.name || 'Room', [p[0], p[1] - s * 0.62], Math.max(6, s), { weight: 600, color: c, plate: !v.fill, id: r.id });
-    if (room > 44) pen.text((r.number ? r.number + '  ·  ' : '') + area, [p[0], p[1] + s * 0.62], Math.max(5.5, s * 0.82), { color: region ? c === theme.ink ? theme.faint : c : theme.red, plate: !v.fill, id: r.id });
+    const s = Math.min(px, room / 5.2), name = r.name || 'Room', more = (r.number ? r.number + '  ·  ' : '') + area, big = Math.max(6, s), small = Math.max(5.5, s * 0.82), w = pen.wide(name, big, 600) / 2;
+    const free = (w, up, down) => { const b = [p[0] - w, p[1] - up, p[0] + w, p[1] + down]; if (c === theme.ink && taken.some(t => t[0] < b[2] && t[2] > b[0] && t[1] < b[3] && t[3] > b[1])) return false; taken.push(b); return true; };
+    const both = room > 44 && free(Math.max(w, pen.wide(more, small, 400) / 2), s * 1.24, s * 1.24);
+    if (!both && !free(w, s * 0.62, s * 0.62)) continue;
+    pen.text(name, [p[0], p[1] - (both ? s * 0.62 : 0)], big, { weight: 600, color: c, plate: !v.fill, id: r.id });
+    if (both) pen.text(more, [p[0], p[1] + s * 0.62], small, { color: region ? c === theme.ink ? theme.faint : c : theme.red, plate: !v.fill, id: r.id });
   }
   if (v.tags !== false && !pane.hides('tag')) for (const cat of ['door', 'window']) if (!pane.hides(cat)) {
     const px = clampPx(pen.mm(2), 8, 12);
