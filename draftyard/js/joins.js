@@ -118,14 +118,13 @@ export function solveJoins(walls) {
   return out;
 }
 
-/** For each wall, the footprints it touches. */
-export function neighbours(feet) {
+/** For each wall, or just those in `ids`, the footprints it touches. */
+export function neighbours(feet, ids = feet.keys()) {
   const g = new Grid(2.5), out = new Map();
   const grown = f => { const [x0, y0, x1, y1] = bounds(f.ring); return [x0 - 0.01, y0 - 0.01, x1 + 0.01, y1 + 0.01]; };
   for (const [id, f] of feet) g.add(grown(f), id);
-  for (const [id, f] of feet) {
-    const near = [];
-    const b = grown(f);
+  for (const id of ids) {
+    const near = [], b = grown(feet.get(id));
     for (const j of g.near(b)) {
       if (j === id) continue;
       const o = grown(feet.get(j));

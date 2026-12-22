@@ -64,7 +64,7 @@ export function contacts(app, set) {
         else if (g[j] === 'tee' && g[j === 'a' ? 'onA' : 'onB'] === w.id) out.push({ kind: 'tee', w: w.id, n: n.id, j });
       }
     }
-    for (const k of ['a', 'b']) if (f[k] === 'tee' && !set.has(f[k === 'a' ? 'onA' : 'onB'])) out.push({ kind: 'slide', w: w.id, k, n: f[k === 'a' ? 'onA' : 'onB'] });
+    for (const k of ['a', 'b']) { const n = f[k === 'a' ? 'onA' : 'onB']; if (n && f[k] === 'tee' && !set.has(n)) out.push({ kind: 'slide', w: w.id, k, n }); } // a curtain wall can stop at a corner, on no wall in particular
   }
   return out;
 }

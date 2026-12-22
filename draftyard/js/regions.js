@@ -96,8 +96,11 @@ export function network(walls, lines = [], { prune = false } = {}) {
       const o = nodes[e.to].out;
       e = o[(e.twin.i + o.length - 1) % o.length];
     } while (e !== h);
-    faces.push({ ring, off, area: area(ring) });
+    faces.push({ ring, off, area: area(ring), box: bounds(ring) });
   }
+  const all = bounds(nodes.map(n => n.p)), near = new Grid(Math.max(6, (all[2] - all[0]) / 40 || 0, (all[3] - all[1]) / 40 || 0));
+  for (const f of faces) near.add(f.box, f);
+  faces.near = near;
   return faces;
 }
 
@@ -105,9 +108,10 @@ const shrink = f => tidy(offset(f.ring, f.off));
 
 function withHoles(face, faces) {
   const holes = [];
-  for (const f of faces) {
-    if (f.area >= 0 || !f.ring.some(p => inside(p, face.ring)) || f.ring.some(p => face.ring.includes(p))) continue;
-    const home = faces.filter(g => g.area > 0 && !g.ring.some(p => f.ring.includes(p)) && inside(f.ring[0], g.ring)).sort((a, b) => a.area - b.area)[0];
+  const [x0, y0, x1, y1] = face.box;
+  for (const f of faces.near.near(face.box)) {
+    if (f.area >= 0 || f.box[0] > x1 || f.box[2] < x0 || f.box[1] > y1 || f.box[3] < y0 || !f.ring.some(p => inside(p, face.ring)) || f.ring.some(p => face.ring.includes(p))) continue;
+    const home = [...faces.near.near([...f.ring[0], ...f.ring[0]])].filter(g => g.area > 0 && !g.ring.some(p => f.ring.includes(p)) && inside(f.ring[0], g.ring)).sort((a, b) => a.area - b.area)[0];
     if (home === face) holes.push(shrink(f).reverse());
   }
   const poly = shrink(face);
@@ -116,7 +120,7 @@ function withHoles(face, faces) {
 
 /** The room around a point, to the faces of its walls, or null in the open. */
 export function regionAt(p, faces) {
-  const f = faces.filter(f => f.area > 0.05 && inside(p, f.ring)).sort((a, b) => a.area - b.area)[0];
+  const f = [...faces.near.near([p[0], p[1], p[0], p[1]])].filter(f => f.area > 0.05 && inside(p, f.ring)).sort((a, b) => a.area - b.area)[0];
   if (!f) return null;
   const r = withHoles(f, faces);
   return r.poly.length > 2 && r.area > 0.05 ? r : null;

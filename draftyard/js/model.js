@@ -1,7 +1,7 @@
 // The building worked out from the document: how walls join, what each opening
 // cuts, where roofs meet walls, what every room encloses, and each element's
 // solid. When the document changes only what is affected is built again.
-import { angle, area, bounds, ccw, dist, dot, inside, left, lerp, mad, perimeter, sub, unit } from './geom.js';
+import { Grid, angle, area, bounds, ccw, dist, dot, inside, left, lerp, mad, perimeter, sub, unit } from './geom.js';
 import { neighbours, solveJoins } from './joins.js';
 import { network, outlines, regionAt, regions } from './regions.js';
 import { profileUnder, roofShape, underOf } from './roofs.js';
@@ -71,6 +71,34 @@ export class Model {
   topOf(e) { const z0 = this.z(e); return e.top && this.doc.get(e.top) ? Math.max(z0 + 0.05, this.doc.z(e.top) + (e.topOff || 0)) : z0 + (e.h || 3); }
   wallLine(w) { return { id: w.id, a: w.a, b: w.b, ...this.sides(w), z0: this.z(w), z1: this.topOf(w), bent: !!(w.attach && this.doc.get(w.attach)), soft: this.doc.typeOf(w).kind === 'curtain' }; }
 
+  /** Work out how every wall meets the others. */
+  joinAll() {
+    const list = this.doc.of('wall').filter(drawn).sort((a, b) => a.id - b.id).map(w => this.wallLine(w)); // oldest first, whatever order undo left them in
+    this.lines = new Map(list.map(w => [w.id, w]));
+    this.feet = solveJoins(list); this.near = neighbours(this.feet);
+    this.spots = new Grid(4); this.spans = new Map();
+    for (const l of list) this.spot(l);
+  }
+  spot(l) { const g = Math.max(l.l, l.r) + 0.05, [x0, y0, x1, y1] = bounds([l.a, l.b]), b = [x0 - g, y0 - g, x1 + g, y1 + g]; this.spans.set(l.id, b); this.spots.add(b, l.id); }
+  /**
+   * The same after a few of them changed, looking no further than what they touch. Gives the walls
+   * that may look different for it, and where the changed ones were and are: [box, line, level].
+   */
+  joinSome(ids, diff) {
+    const places = [], about = boxes => { const out = new Set(); for (const b of boxes) for (const id of this.spots.near(b)) if (meet(this.spans.get(id), b)) out.add(id); return out; }, span = id => this.spans.get(id);
+    for (const id of ids) {
+      const was = span(id), w = this.doc.get(id);
+      if (was) { places.push([was, this.lines.get(id), (diff.get(id)?.[0] || w).level]); this.spots.remove(was, id); for (const m of [this.spans, this.lines, this.feet, this.near]) m.delete(id); }
+      if (w && drawn(w)) { const l = this.wallLine(w); this.lines.set(id, l); this.spot(l); places.push([span(id), l, w.level]); }
+    }
+    // How a wall ends depends on what it touches, and how it is drawn on how those end.
+    const own = about(places.map(p => p[0])), next = about([...own].map(span)), far = about([...next].map(span));
+    const feet = solveJoins([...next].sort((a, b) => a - b).map(id => this.lines.get(id)));
+    for (const id of own) this.feet.set(id, feet.get(id));
+    for (const [id, l] of neighbours(new Map([...far].map(id => [id, this.feet.get(id)])), next)) this.near.set(id, l);
+    return { walls: next, places };
+  }
+
   roofOf(e) {
     const key = this.uid(e) + '|' + this.uid(this.doc.typeOf(e)) + '|' + r4(this.z(e)), old = this.shapes.get(e.id);
     if (old?.key === key) return old.shape;
@@ -126,14 +154,15 @@ export class Model {
     if (cats.has('material')) { this.paints.clear(); this.matRev = (this.matRev || 0) + 1; }
     if (all) for (const c of SOLID) for (const e of doc.of(c)) touched.add(e.id);
 
-    const walls = all || cats.has('wall');
-    if (walls || cats.has('roof')) {
-      const list = doc.of('wall').filter(w => w.a && dist(w.a, w.b) > 0.005).map(w => this.wallLine(w));
-      this.lines = new Map(list.map(w => [w.id, w]));
-      this.feet = solveJoins(list); this.near = neighbours(this.feet);
-      for (const w of doc.of('wall')) { touched.add(w.id); }
+    // Which walls to join up again: all of them, or in a big building just the few that changed.
+    let places = null, walls = all || cats.has('wall') || cats.has('roof');
+    if (walls) {
+      const roofs = cats.has('roof'), few = all || !this.lines ? null : new Set([...diff].filter(([, [was, now]]) => (now || was).cat === 'wall').map(([id]) => id));
+      if (few && roofs) for (const w of doc.of('wall')) if (w.attach && diff.has(w.attach)) few.add(w.id);
+      let look = null;
+      if (few && (few.size < 40 || few.size * 8 < this.lines.size)) { const r = this.joinSome(few, diff); places = r.places; look = r.walls; for (const id of few) touched.add(id); for (const id of look) touched.add(id); if (!few.size) walls = false; } else { this.joinAll(); for (const w of doc.of('wall')) touched.add(w.id); }
       // Doors and windows ride on their walls.
-      for (const c of HOSTED) for (const e of doc.of(c)) touched.add(e.id);
+      if (walls) for (const c of HOSTED) for (const e of doc.of(c)) if (!look || look.has(e.host)) touched.add(e.id);
     }
     if (cats.has('stair') || all) for (const f of doc.of('floor')) touched.add(f.id);
     for (const id of [...this.shapes.keys()]) if (!doc.has(id)) this.shapes.delete(id);
@@ -159,8 +188,11 @@ export class Model {
 
     // Rooms follow the walls around them.
     if (walls || cats.has('separator') || cats.has('room')) {
-      if (walls || cats.has('separator')) this.nets.clear();
+      const lines = cats.has('separator');
+      if (places && !lines) { for (const l of [...this.nets.keys()]) { const z = doc.z(l) + 0.5; if (places.some(([, w, lv]) => lv === l || (w.z0 < z && w.z1 > z))) this.nets.delete(l); } } else if (walls || lines) this.nets.clear();
       for (const e of doc.of('room')) {
+        const had = this.regions.get(e.id);
+        if (places && !lines && had && !diff.has(e.id)) { const [x0, y0, x1, y1] = had.box ||= bounds(had.poly); if (!places.some(([b]) => meet(b, [x0 - 1, y0 - 1, x1 + 1, y1 + 1]))) continue; }
         const region = this.regionOf(e), key = region ? r4(this.doc.z(e.level)) + '|' + [region.poly, ...region.holes].map(ring4).join('/') + '|' + e.level : 'none';
         this.regions.set(e.id, region);
         if (this.sig.get(e.id) === key) continue;
@@ -320,7 +352,7 @@ export class Model {
 
   wallsAt(level) {
     const z = this.doc.z(level) + 0.5;
-    return [...(this.lines?.values() || [])].filter(w => (w.z0 < z && w.z1 > z) || this.doc.get(w.id).level === level);
+    return [...(this.lines?.values() || [])].filter(w => (w.z0 < z && w.z1 > z) || this.doc.get(w.id).level === level).sort((a, b) => a.id - b.id);
   }
   net(level) {
     let n = this.nets.get(level);
@@ -394,6 +426,8 @@ export class Model {
   }
 }
 const NONE = new Uint32Array(0);
+const drawn = w => w.a && dist(w.a, w.b) > 0.005;
+const meet = (a, b) => a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1];
 const turnOver = idx => { const o = idx.slice(); for (let i = 0; i < o.length; i += 3) { const t = o[i + 1]; o[i + 1] = o[i + 2]; o[i + 2] = t; } return o; };
 const centre = r => { const [x0, y0, x1, y1] = bounds(r); return [(x0 + x1) / 2, (y0 + y1) / 2]; };
 export { rgba };

@@ -218,6 +218,7 @@ export class Grid {
       for (let j = Math.floor(y0 / c); j <= Math.floor(y1 / c); j++) f(i + ',' + j);
   }
   add(box, item) { this.each(box, k => { const l = this.map.get(k); l ? l.push(item) : this.map.set(k, [item]); }); }
+  remove(box, item) { this.each(box, k => { const l = this.map.get(k), i = l ? l.indexOf(item) : -1; if (i >= 0) l.length > 1 ? l.splice(i, 1) : this.map.delete(k); }); }
   near(box) {
     const out = new Set();
     this.each(box, k => { for (const i of this.map.get(k) || []) out.add(i); });
