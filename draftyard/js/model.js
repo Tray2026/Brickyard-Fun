@@ -50,7 +50,7 @@ export class Model {
     if (this._P) return this._P;
     const f = id => {
       let p = this.paints.get(id);
-      if (!p) { const m = this.doc.get(id); this.paints.set(id, p = m ? paint(m.color, m.hatch || 0, m.alpha || 1) : paint('#c8c8c4')); }
+      if (!p) { const m = this.doc.get(id); this.paints.set(id, p = m ? paint(m.color, m.faint ? 15 : m.hatch || 0, m.alpha || 1) : paint('#c8c8c4')); }
       return p;
     };
     f.metal = paint('#a9b0b5');

@@ -1,6 +1,7 @@
 import { App } from './app.js';
 import { keyboard } from './commands.js';
 import { Input } from './input.js';
+import { offline, reopened } from './io/offline.js';
 import { SelectTool } from './tools/select.js';
 import { UI } from './ui/ui.js';
 
@@ -14,11 +15,14 @@ try {
   keyboard(app);
   ui.homePage.show();
   window.draftyard = app;
-  if (new URLSearchParams(location.search).has('sample')) ui.sample();
+  const q = new URLSearchParams(location.search), was = reopened();
+  if (was) ui.openSaved(was); else if (q.has('sample')) ui.sample();
+  // Double-clicking a .rvt or .draftyard file, where Draftyard is installed as an app.
+  window.launchQueue?.setConsumer(async p => { if (p.files?.length) ui.openFile(await p.files[0].getFile()); });
+  if ('serviceWorker' in navigator && window.top === window && (location.protocol === 'https:' || q.has('offline'))) offline(ui);
 } catch (e) {
   console.error(e);
   el('home').innerHTML = '<div class="in"><h1>Draftyard</h1><p></p></div>';
   el('home').querySelector('p').textContent = /WebGL/i.test(e.message) ? 'Draftyard needs WebGL 2 to draw, and this browser has it turned off or doesn’t have it. Try the latest Safari, Chrome, Edge or Firefox.' : 'Draftyard couldn’t start: ' + e.message;
 }
 document.fonts?.ready.then(() => app?.doc && app.invalidate('ink'));
-if ('serviceWorker' in navigator && location.protocol === 'https:' && window.top === window) navigator.serviceWorker.register('sw.js').catch(() => {});

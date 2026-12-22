@@ -1,0 +1,109 @@
+// Keeps Draftyard working offline. Files are kept under the hash of what is in
+// them, so an update fetches only what changed, and a page that is open goes on
+// with the files it started with until it is reloaded.
+// The list is written by: node tools/offline.mjs
+const FILES = {
+  'app.css': 'b318ca752f',
+  'fonts/barlow-latin-400-normal.woff2': 'b0a8ad37ac',
+  'fonts/barlow-latin-500-normal.woff2': 'cd759df8ef',
+  'fonts/barlow-latin-600-normal.woff2': '4b52ddd483',
+  'fonts/barlow-latin-ext-400-normal.woff2': '122b24bc2a',
+  'fonts/barlow-latin-ext-500-normal.woff2': '3facdf66b6',
+  'fonts/barlow-latin-ext-600-normal.woff2': 'b7f099c421',
+  'fonts/barlow-semi-condensed-latin-500-normal.woff2': '0d7513795e',
+  'fonts/barlow-semi-condensed-latin-600-normal.woff2': 'f158417e92',
+  'icons/apple-touch-icon.png': '157425c2fd',
+  'icons/icon-192.png': '63e108a356',
+  'icons/icon-512.png': '61e208b456',
+  'icons/icon-mask-512.png': '01cea31358',
+  'icons/icon.svg': '936b25a58f',
+  'icons/sample.webp': '40db3c907f',
+  'index.html': '569d86a41a',
+  'js/app.js': 'e3842f0865',
+  'js/build/frame.js': 'dd965fcbc9',
+  'js/build/openings.js': 'f647883b3c',
+  'js/build/slabs.js': '30f6d370e8',
+  'js/build/things.js': 'c030963f89',
+  'js/build/walls.js': 'a8b6766cbd',
+  'js/camera.js': 'ae06e35cdc',
+  'js/catalog.js': 'f2021df6cb',
+  'js/commands.js': '5375f958a8',
+  'js/cut.js': 'cfbb763aa2',
+  'js/dims.js': 'eac33b2bb2',
+  'js/doc.js': '8b04a5160c',
+  'js/draw2d.js': '7d85f5f93b',
+  'js/edit.js': '32d7abd2c0',
+  'js/geom.js': 'd96c118366',
+  'js/gl.js': '44fe86ab45',
+  'js/groups.js': '3b4d081338',
+  'js/handles.js': 'c03c26cc10',
+  'js/input.js': '0ce0719893',
+  'js/io/file.js': '441ef55ed9',
+  'js/io/ifc.js': 'f5c2ee86de',
+  'js/io/offline.js': '2711eb5113',
+  'js/io/rvt-map.js': 'ed6dea8c7c',
+  'js/io/rvt-worker.js': 'f8c069b4c0',
+  'js/io/rvt.js': '336c6aeb89',
+  'js/io/store.js': '5fb90b6db6',
+  'js/joins.js': '0ca646ebf5',
+  'js/lib/earcut.js': '3f41191b55',
+  'js/lines.js': 'c483d7209e',
+  'js/main.js': '250b7e9475',
+  'js/mesh.js': '6edafddbcd',
+  'js/model.js': '4bc517cec8',
+  'js/pane.js': '3994bf3d58',
+  'js/regions.js': '49e475d8c0',
+  'js/roofs.js': '7022301a53',
+  'js/sample.js': '6272476768',
+  'js/snap.js': 'e933088571',
+  'js/theme.js': '46e48883d5',
+  'js/tools/base.js': '8589686fdf',
+  'js/tools/draw.js': 'e3e966603c',
+  'js/tools/modify.js': '4e13a90997',
+  'js/tools/select.js': '041b7a6f96',
+  'js/ui/browser.js': 'e4e55c33f6',
+  'js/ui/dom.js': 'e26eaf5679',
+  'js/ui/frame.js': 'e0ed102f84',
+  'js/ui/home.js': 'efaca0086c',
+  'js/ui/icons.js': '7b0eeef134',
+  'js/ui/panels.js': 'f754af2d3b',
+  'js/ui/pop.js': '3c16c68ba7',
+  'js/ui/props.js': 'aed19a2b53',
+  'js/ui/table.js': '6b177a6db7',
+  'js/ui/thumbs.js': 'dc82fe689e',
+  'js/ui/ui.js': '8ad904a014',
+  'js/units.js': '4b83260aaf',
+  'manifest.webmanifest': '632e3fd385',
+  'rvt/rvt.js': '96598c15a7',
+  'rvt/rvt_bg.wasm': 'bb9a22b5b4',
+};
+// Not fetched until it is wanted, or the page has nothing better to do.
+const LATER = new Set(['rvt/rvt_bg.wasm']);
+
+const CACHE = 'draftyard', key = p => new URL(p + '?v=' + FILES[p], registration.scope).href;
+const get = async (c, p) => {
+  const r = await fetch(new URL(p, registration.scope), { cache: 'no-cache' });
+  if (!r.ok) throw new Error(p + ': ' + r.status);
+  await c.put(key(p), r.clone());
+  return r;
+};
+
+addEventListener('install', e => e.waitUntil((async () => {
+  const c = await caches.open(CACHE), have = new Set((await c.keys()).map(r => r.url));
+  await Promise.all(Object.keys(FILES).filter(p => !LATER.has(p) && !have.has(key(p))).map(p => get(c, p)));
+})()));
+addEventListener('activate', e => e.waitUntil((async () => {
+  const c = await caches.open(CACHE), mine = new Set(Object.keys(FILES).map(key));
+  await Promise.all((await c.keys()).filter(r => !mine.has(r.url)).map(r => c.delete(r)));
+  await clients.claim();
+})()));
+// The page says when a new version may take over.
+addEventListener('message', e => { if (e.data === 'take over') skipWaiting(); });
+
+addEventListener('fetch', e => {
+  const { origin, pathname, href } = new URL(e.request.url), home = new URL(registration.scope);
+  if (e.request.method !== 'GET' || origin !== home.origin || !pathname.startsWith(home.pathname) || href === home.origin) return;
+  const p = decodeURIComponent(pathname.slice(home.pathname.length)) || 'index.html';
+  if (!Object.hasOwn(FILES, p)) return;
+  e.respondWith(caches.open(CACHE).then(async c => await c.match(key(p)) || get(c, p)).catch(() => fetch(e.request)));
+});

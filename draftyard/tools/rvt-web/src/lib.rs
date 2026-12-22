@@ -7,12 +7,14 @@
 pub mod data;
 pub mod mesh;
 pub mod outward;
+pub mod pieces;
 
 use rvt::RevitFile;
 use rvt::control::WalkerControl;
-use rvt::ifc::{ExportOptions, ExportRun, IfcModel, SavedMeshChoice, run_export_with_limits_and_control};
+use rvt::reader::OpenLimits;
+use rvt::ifc::{ExportOptions, ExportRun, SavedMeshChoice, run_export_with_limits_and_control};
 use serde_json::json;
-use std::cell::RefCell;
+use std::{cell::RefCell, io, panic::AssertUnwindSafe};
 use wasm_bindgen::prelude::*;
 
 thread_local! {
@@ -36,6 +38,12 @@ fn fail(e: impl std::fmt::Display) -> JsError {
     JsError::new(&e.to_string())
 }
 
+/// A function of the page's. There is only one thread here, so it is never
+/// really sent or shared.
+struct Js(js_sys::Function);
+unsafe impl Send for Js {}
+unsafe impl Sync for Js {}
+
 /// An open Revit file.
 #[wasm_bindgen]
 pub struct RvtFile {
@@ -50,6 +58,21 @@ impl RvtFile {
     pub fn new(bytes: Vec<u8>) -> Result<RvtFile, JsError> {
         Ok(RvtFile {
             file: RevitFile::open_bytes(bytes).map_err(fail)?,
+            run: None,
+            mesh: mesh::Meshes::default(),
+        })
+    }
+
+    /// Open a file that stays outside: `read(from, to)` gives those bytes of it.
+    pub fn open(size: f64, read: js_sys::Function) -> Result<RvtFile, JsError> {
+        let read = AssertUnwindSafe(Js(read));
+        let source = pieces::Pieces::new(size as u64, move |from, to| {
+            let Js(f) = &{ &read }.0;
+            let got = f.call2(&JsValue::NULL, &JsValue::from_f64(from as f64), &JsValue::from_f64(to as f64));
+            got.map(|b| js_sys::Uint8Array::new(&b).to_vec()).map_err(|e| io::Error::other(format!("{e:?}")))
+        });
+        Ok(RvtFile {
+            file: RevitFile::open_source_with_limits(Box::new(source), size as u64, OpenLimits::default()).map_err(fail)?,
             run: None,
             mesh: mesh::Meshes::default(),
         })
@@ -154,9 +177,3 @@ impl RvtFile {
     }
 }
 
-/// An IFC4 file from a model in `rvt`'s own JSON form.
-#[wasm_bindgen(js_name = writeIfc)]
-pub fn write_ifc(model: &str) -> Result<String, JsError> {
-    let model: IfcModel = serde_json::from_str(model).map_err(fail)?;
-    Ok(rvt::ifc::write_step(&model))
-}

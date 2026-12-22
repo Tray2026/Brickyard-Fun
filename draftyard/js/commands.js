@@ -81,7 +81,7 @@ export const COMMANDS = {
   tempReset: { label: 'Show everything again', icon: 'eye', key: 'HR', when: a => !!a.temp, run: a => { a.temp = null; a.emit('temp'); a.invalidate('state'); } },
   reveal: { label: 'Show hidden', icon: 'reveal', key: 'RH', on: a => a.reveal === a.active, run: a => { a.reveal = a.reveal === a.active ? null : a.active; a.emit('temp'); a.invalidate('state'); } },
   visibility: { label: 'Visibility', icon: 'eye', key: 'VV', run: a => a.ui.visibility() },
-  fit: { label: 'Fit to view', icon: 'fit', key: 'ZF', run: a => a.active.fit() },
+  fit: { label: 'Fit to view', icon: 'fit', key: 'ZF', run: a => a.active.fit(null, true) },
   zoomTo: { label: 'Zoom to selection', icon: 'search', key: 'ZS', when: has, run: a => a.zoomTo([...a.sel]) },
   tile: { label: 'Two views', icon: 'tile', key: 'WT', on: a => a.panes.length > 1, run: a => a.tile() },
   view3d: { label: '3D view', icon: 'view3d', key: '3D', run: a => a.ui.open3d() },

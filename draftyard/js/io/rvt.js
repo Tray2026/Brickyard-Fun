@@ -45,7 +45,9 @@ export async function importRevit(ui, file, { progress, dialog, note }) {
 }
 
 const word = k => k === 'opening' ? 'Openings' : CATEGORIES[k]?.name || 'Other';
-const top = (counts, n) => { const l = Object.entries(counts).filter(([k]) => k !== 'opening').sort((a, b) => b[1] - a[1]), rest = l.slice(n).reduce((s, x) => s + x[1], 0); return l.slice(0, n).map(([k, v]) => `${v.toLocaleString()} ${word(k).toLowerCase()}`).join(', ') + (rest ? ` and ${rest.toLocaleString()} more` : ''); };
+const MANY = { furniture: 'pieces of furniture', casework: 'casework units', lighting: 'lights', equipment: 'pieces of equipment', planting: 'plants', site: 'site items' };
+const some = (k, n) => `${n.toLocaleString()} ${(n === 1 ? CATEGORIES[k]?.one || 'other' : MANY[k] || word(k)).toLowerCase()}`;
+const top = (counts, n) => { const l = Object.entries(counts).filter(([k]) => k !== 'opening').sort((a, b) => b[1] - a[1]), rest = l.slice(n).reduce((s, x) => s + x[1], 0); return l.slice(0, n).map(([k, v]) => some(k, v)).join(', ') + (rest ? ` and ${rest.toLocaleString()} more` : ''); };
 
 const about = (info, picture) => h('div.filehead', picture && h('img.filepic', { src: picture, alt: 'The picture Revit saved in the file' }), h('p.quiet', [info?.version && 'Revit ' + info.version, info?.saved && 'saved ' + String(info.saved).slice(0, 10)].filter(Boolean).join(', ')));
 
@@ -71,7 +73,12 @@ const WHY = {
 export function showReport(app, r, { dialog }) {
   if (!r) return;
   const list = Object.entries(r.counts || {}).sort((a, b) => b[1] - a[1]), total = list.reduce((s, x) => s + x[1], 0), out = [];
-  if (r.boxes) out.push(h('li', `${plural(r.boxes, 'item')} ${r.boxes === 1 ? 'is' : 'are'} drawn as a plain box the right size, because the file’s own shape couldn’t be read.`));
+  const { box = 0, own = 0, spot = 0, veil = 0 } = r.rough || {}, are = n => n === 1 ? 'is' : 'are';
+  if (box) out.push(h('li', `${plural(box, 'item')} ${are(box)} drawn as a plain box the right size, because only the size could be read.`));
+  if (veil) out.push(h('li', `${plural(veil, 'item')} ${are(veil)} only an outline: a stair, or something with other things inside the space it takes up.`));
+  if (own) out.push(h('li', `${plural(own, 'door, window, railing or plant', 'doors, windows, railings and plants')} ${are(own)} in the right place and size, but drawn by Draftyard. Check which side doors are hung.`));
+  if (spot) out.push(h('li', `${plural(spot, 'light')} ${are(spot)} marked where ${spot === 1 ? 'it hangs' : 'they hang'}. The file gives the space they light, not the fitting.`));
+  if (r.apart) out.push(h('li', 'Other things in the file stand a long way from the building. Views show the building; press Fit twice to see everything.'));
   if (r.shapeless) out.push(h('li', `${plural(r.shapeless, 'item')} had no shape to read and ${r.shapeless === 1 ? 'was' : 'were'} left out.`));
   if (r.rooms) out.push(h('li', `${plural(r.rooms, 'room')} had no outline and no walls around ${r.rooms === 1 ? 'it' : 'them'}.`));
   for (const s of r.skipped || []) if (WHY[s.reason] && s.count) out.push(h('li', WHY[s.reason](s.count) + (s.phase ? ` (${s.phase})` : '') + ' were left out.'));
@@ -79,10 +86,10 @@ export function showReport(app, r, { dialog }) {
   const best = r.version >= 2023 && r.version <= 2025;
   dialog('What came across', [
     h('p', h('b', r.file), h('br'), h('span.quiet', [r.version && 'Revit ' + r.version, r.saved && 'saved ' + String(r.saved).slice(0, 10)].filter(Boolean).join(', '))),
-    h('p', `${total.toLocaleString()} things on ${plural(r.levels, 'level')} came across as real walls, doors, rooms and so on, with what the file says about each one in Properties.`),
+    h('p', `${plural(total, 'thing')} on ${plural(r.levels, 'level')} came across as real walls, doors, rooms and so on, with what the file says about each one in Properties.`),
     h('div.tally', list.map(([k, n]) => h('div', h('b', n.toLocaleString()), h('span', word(k))))),
     out.length > 0 && [h('h3', 'Worth checking'), h('ul', out)],
-    h('h3', 'Not read from Revit files'), h('p', 'Grids, sheets, saved views, dimensions, tags, text and links to other files. Plans, elevations and schedules here are drawn afresh from the building.'),
+    h('h3', 'Not read from Revit files'), h('p', 'Grids, sheets, saved views, dimensions, tags, text, which side doors are hung, and links to other files. Plans, elevations and schedules here are drawn afresh from the building.'),
     h('p.quiet', (best ? '' : `Files from Revit 2023 to 2025 read best. ${r.version ? `Reading ${r.version} files is still experimental, so check anything that matters. ` : ''}`) + 'Revit files can’t be written, so your changes are saved as a Draftyard project. To take them back to Revit, export IFC and open or link that.'),
   ], [{ label: 'Done', primary: true }], { wide: 560 });
 }

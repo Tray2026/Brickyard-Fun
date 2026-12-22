@@ -463,7 +463,7 @@ export class SectionTool extends PointTool {
   options() { return [{ kind: 'button', label: 'Look the other way', icon: 'flip', run: () => this.key(' ') }]; }
   key(k) { if (k === ' ') { this.flip = !this.flip; this.app.invalidate('ink'); return true; } return super.key(k); }
   finish([a, b]) {
-    const { app, doc } = this, mark = E.nextLetter(doc), bx = this.model.box, far = bx ? Math.max(3, Math.hypot(bx[3] - bx[0], bx[4] - bx[1]) * 0.6) : 10;
+    const { app, doc } = this, mark = E.nextLetter(doc), bx = app.main, far = bx ? Math.max(3, Math.hypot(bx[3] - bx[0], bx[4] - bx[1]) * 0.6) : 10;
     const id = app.edit('Section', () => doc.add({ cat: 'view', kind: 'section', name: 'Section ' + mark, mark, a, b, side: this.flip ? -1 : 1, far: Math.round(far), scale: imp(this) ? 48 : 50, detail: 'fine', style: 'shaded' }));
     app.setTool(null); app.select([id]);
     app.emit('note', `Section ${mark} added`, { label: 'Open', run: () => app.openView(id) });

@@ -15,3 +15,8 @@ element IDs to those parts and a matching colour; it is built by `tools/build_el
 from [Rebrickable](https://rebrickable.com/downloads/)'s element data. `LDrawLoader.js` is from three.js (MIT).
 
 Brickyard is an independent project and is not affiliated with any toy company.
+
+## Draftyard
+
+[`draftyard/`](draftyard/) is a separate app on the same site: building modelling in the spirit of Revit,
+which also opens Revit's `.rvt` files. See [its README](draftyard/README.md).

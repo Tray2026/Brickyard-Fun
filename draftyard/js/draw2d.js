@@ -142,7 +142,7 @@ function sectionMark(pen, s) {
   }
 }
 function elevationMarks(pen, pane, app) {
-  const b = app.model.box;
+  const b = app.main;
   if (!b) return;
   for (const v of app.doc.of('view')) {
     if (v.kind !== 'elevation' || !FACING[v.dir]) continue;

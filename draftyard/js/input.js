@@ -98,7 +98,7 @@ export class Input {
     this.mode = mode;
     if (pane.flat) return;
     this.about = pane.hitPoint(ev.x, ev.y);
-    if (mode === 'orbit' && !pane.memo?.id) { const b = this.app.model.box; if (b) this.about = [0, 1, 2].map(i => (b[i] + b[i + 3]) / 2); }
+    if (mode === 'orbit' && !pane.memo?.id) { const b = this.app.main; if (b) this.about = [0, 1, 2].map(i => (b[i] + b[i + 3]) / 2); }
   }
   /** A tool has no use for this drag: move the view with it instead. */
   handOver(e) { this.startNav(this.pane.flat ? 'pan' : 'orbit', this.event({ clientX: this.start[0], clientY: this.start[1], pointerType: e.pointerType }, this.pane)); }

@@ -31,7 +31,7 @@ export class Pane {
   }
   /** Set the camera up from the view's own numbers. */
   setup() {
-    const { doc, model } = this.app, v = this.view, old = this.cam, box = model.box || [-5, -5, 0, 5, 5, 3];
+    const { doc } = this.app, v = this.view, old = this.cam, box = this.app.main || [-5, -5, 0, 5, 5, 3];
     let cam;
     if (v.kind === '3d') cam = old instanceof OrbitCam ? old : new OrbitCam();
     else {
@@ -43,7 +43,7 @@ export class Pane {
         if (v.kind === 'elevation') {
           F = FACING[v.dir] || FACING.s;
           const c = [(box[0] + box[3]) / 2, (box[1] + box[4]) / 2, 0], half = Math.abs(F[0]) * (box[3] - box[0]) / 2 + Math.abs(F[1]) * (box[4] - box[1]) / 2;
-          O = V3.mad(c, F, -(half + (v.back ?? 1.5))); this.far = 1e6;
+          O = V3.mad(c, F, -(half + (v.back ?? 1.5))); this.far = doc.project.main ? 2 * half + 12 : 1e6; // no further than the building, if other things stand beyond it
         } else {
           const d = V3.norm([v.b[0] - v.a[0], v.b[1] - v.a[1], 0]), s = v.side === -1 ? -1 : 1;
           F = [-d[1] * s, d[0] * s, 0]; O = [...v.a, 0]; this.far = v.far || 1e6;
@@ -61,8 +61,8 @@ export class Pane {
   resize(r) { const same = this.rect.w === r.w && this.rect.h === r.h; this.rect = r; this.cam.w = r.w; this.cam.h = r.h; if (!same) this.app.invalidate(); if (this.toFit && r.w > 40) this.fit(); }
 
   /** The part of the model this view is about, in page coordinates. */
-  extents() {
-    const { model, doc } = this.app, b = model.box;
+  extents(all) {
+    const { model, doc } = this.app, b = all ? model.box : this.app.main;
     if (!b) return this.isPlan || !this.flat ? [-8, -6, 8, 6] : [-8, -1, 8, 7];
     const out = [Infinity, Infinity, -Infinity, -Infinity];
     for (let i = 0; i < 8; i++) { const [x, y] = this.cam.page([b[(i & 1) * 3], b[(i >> 1 & 1) * 3 + 1], b[(i >> 2) * 3 + 2]]); out[0] = Math.min(out[0], x); out[1] = Math.min(out[1], y); out[2] = Math.max(out[2], x); out[3] = Math.max(out[3], y); }
@@ -72,14 +72,17 @@ export class Pane {
     if (this.view.crop) return this.view.crop.slice();
     return out;
   }
-  fit(box) {
+  /** Fit to a box, or to the building. Asked for again, that takes in whatever stands far from it too. */
+  fit(box, again) {
     this.toFit = false;
+    const seen = () => JSON.stringify([this.cam.save(), this.cam.w, this.cam.h]), all = !!again && !!this.app.doc.project.main && this.fitted === seen();
     if (this.flat) {
-      const b = box || this.extents();
+      const b = box || this.extents(all);
       if (!box && !this.view.crop && this.app.doc.count('grid') && !this.hides('grid')) { b[3] += this.isPlan ? 0.8 : 2; if (this.isPlan) b[2] += 0.8; } // room for the bubbles
       this.cam.fit(b, 0.05);
     }
-    else this.cam.fit(box || this.app.model.box || [-6, -6, 0, 6, 6, 4], 1.12);
+    else this.cam.fit(box || (all ? this.app.model.box : this.app.main) || [-6, -6, 0, 6, 6, 4], 1.12);
+    this.fitted = box || all ? null : seen();
     this.app.invalidate();
   }
 
@@ -112,7 +115,8 @@ export class Pane {
         const [lo, hi] = this.depthOf(g.box);
         if (hi <= 1e-4 || (lo > this.far && !(e.cat === 'stair' && this.isPlan))) return 1;
         if (this.isPlan && EDGES_ONLY.has(c)) f |= 64;
-        if (UNCUT.has(c) && lo < 0) return whole(f, lo, hi);
+        if (e.rough === 'veil') f |= 8;
+        if ((UNCUT.has(c) || e.rough === 'veil') && lo < 0) return whole(f, lo, hi);
       }
       if (f & 16) return { f, c: REVEAL };
       if (tone) return { f: f | 16, c: tone };
@@ -132,7 +136,7 @@ export class Pane {
       const g = model.geo.get(id), e = doc.get(id);
       if (!g || !e || g.room) continue;
       const cat = categoryOf(e, doc);
-      if (UNCUT.has(cat)) continue;
+      if (UNCUT.has(cat) || e.rough === 'veil') continue;
       const [lo, hi] = this.depthOf(g.box);
       if (lo >= 0 || hi <= 0) continue;
       const cut = slice(g, F, c + 1e-5, R, U, skip);
@@ -163,11 +167,11 @@ export class Pane {
       const crop = v.crop || (this.span && [this.span[0], v.z0 ?? -1e4, this.span[1], v.z1 ?? 1e4]);
       if (crop) c.crop = cam => { const a = (crop[0] - cam.x) * cam.ppm + cam.w / 2, b = cam.h / 2 - (crop[3] - cam.y) * cam.ppm, d = (crop[2] - cam.x) * cam.ppm + cam.w / 2, e = cam.h / 2 - (crop[1] - cam.y) * cam.ppm; return [a, Math.max(-9, b), d, Math.min(cam.h + 9, e)]; };
     } else {
-      const b = app.world();
+      const all = app.world(), b = app.doc.project.main || all;
       Object.assign(c, { cut: false, far: 1e9, skip: 2 | 4, sun: app.sun(v), shadows: v.shadows !== false && c.mode === 0, bounds: b, box: v.box || null, sky: gl.sky, pattern: v.detail !== 'coarse' });
       const r = Math.hypot(b[3] - b[0], b[4] - b[1]) * 0.5 + 8, m = [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2];
       if (c.mode === 0 && !v.box) c.ground = { rect: [m[0] - r * 3, m[1] - r * 3, m[0] + r * 3, m[1] + r * 3], z: b[2] - 0.004, c: m, r: r * 2.4, shade: 0.22, ink: [0, 0, 0] };
-      this.cam.range([m[0] - r, m[1] - r, b[2], m[0] + r, m[1] + r, b[5]]);
+      this.cam.range([Math.min(all[0], m[0] - r), Math.min(all[1], m[1] - r), all[2], Math.max(all[3], m[0] + r), Math.max(all[4], m[1] + r), all[5]]);
     }
     return c;
   }

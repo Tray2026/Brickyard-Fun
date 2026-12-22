@@ -4,11 +4,13 @@
 // it (see "Shapes that came from a file" in model.js). What can't be made sense
 // of keeps its shape and its name. The file counts in feet, Draftyard in metres.
 // Nothing here touches the page: it runs in a worker, and in tests.
-import { seed } from '../catalog.js';
+import { categoryOf, seed } from '../catalog.js';
 import { Doc } from '../doc.js';
 import { Grid, area, bounds, convexHull, cross, dist, dot, inside, left, lerp, lineX, mad, mul, pole, sub, tidy, unit, weld } from '../geom.js';
+import { mainGroup } from '../groups.js';
 import { HOSTED, Model } from '../model.js';
 import { pitchOf, profileUnder, underOf } from '../roofs.js';
+import { length } from '../units.js';
 
 const FT = 0.3048;
 
@@ -61,6 +63,9 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
   const own = (e, n) => from(set(e, 'RvtElementRecordGeometry'), n);
   const param = (e, ...names) => { for (const n of names) for (const s of e.ps || []) { const v = from(s[1], n); if (v !== undefined) return v; } };
   const pt = p => [p[0] * FT, p[1] * FT, p[2] * FT];
+  // A name read from the wrong place in the file is a few letters of some far-off script. In a project written in another, no name is better.
+  const names = new Set(model.elements.flatMap(e => [e.fam, e.typ, e.room]).filter(Boolean)), foreign = s => /[^\u0000-\u052f\u1e00-\u2bff]/.test(s), few = [...names].filter(foreign).length < names.size * 0.05;
+  const garbled = s => few && typeof s === 'string' && s.length < 10 && foreign(s), named = s => garbled(s) ? '' : s || '';
 
   const kindOf = e => {
     const c = param(e, 'Category');
@@ -78,6 +83,15 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
   const holds = t => ['IFCSTAIR', 'IFCRAMP', 'IFCCURTAINWALL', 'IFCRAILING', 'IFCROOF'].includes(t), stands = t => ['IFCDOOR', 'IFCWINDOW', 'IFCSPACE'].includes(t);
   for (const [w, list] of model.aggregates || []) if (holds(els.get(w)?.t)) for (const p of list) if (els.has(p) && p !== w && !stands(els.get(p).t)) into.set(p, w);
   for (const e of model.elements) if (!into.has(e.i) && (e.t === 'IFCPLATE' || e.t === 'IFCMEMBER') && holds(els.get(e.host)?.t)) into.set(e.i, e.host);
+  // A stair whose make-up isn't given still takes in the flights that stand inside it, and those say more than the box round it all.
+  const ends = e => e.at && e.bb && [0, 1, 2, 3, 4, 5].map(k => (e.at[k % 3] + e.bb[k]) * FT);
+  for (const s of model.elements) {
+    const b = s.t === 'IFCSTAIR' && !into.has(s.i) && ends(s);
+    if (!b) continue;
+    const l = model.elements.filter(f => f.t === 'IFCSTAIRFLIGHT' && !into.has(f.i) && (c => c && [0, 1, 2].every(k => c[k] > b[k] - 0.1 && c[k + 3] < b[k + 3] + 0.1))(ends(f)));
+    for (const f of l) into.set(f.i, s.i);
+    if (l.length && rows.get(s.i)?.length === 1 && l.every(f => rows.has(f.i))) rows.delete(s.i);
+  }
   const byId = new Map();
   for (const e of model.elements) { if (into.has(e.i) || !e.id || stands(e.t)) continue; const k = e.t + e.id; if (byId.has(k)) into.set(e.i, byId.get(k)); else byId.set(k, e.i); }
   const pieces = new Map();
@@ -153,14 +167,81 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
   };
   const planArea = list => { let a = 0; for (const [v0, , i0, n] of list) for (let i = i0; i < i0 + n; i += 3) { const [p, q, r] = [0, 1, 2].map(k => (idx[i + k] + v0) * 3); a += Math.max(0, ((pos[q] - pos[p]) * (pos[r + 1] - pos[p + 1]) - (pos[q + 1] - pos[p + 1]) * (pos[r] - pos[p])) / 2); } return a; };
 
+  // ---- Things only known by their size ----
+
+  // Where the reader can't make out a shape it gives the box round it, square to the grid. That does for a cupboard. But
+  // Revit counts the light a lamp throws, the swing of a door and the climb of a stair as part of them, so their boxes
+  // are blocks that hide the room. Those are drawn another way, and `rough` on the element says which:
+  //   box   the box itself
+  //   own   a shape of Draftyard's, at the size the file gives: doors, windows, straight railings, trees
+  //   spot  a marker where the light is
+  //   veil  the box, but faint, for what has other things inside it
+  const boxy = list => {
+    if (list.length !== 1 || list[0][3] !== 36) return false;
+    const b = boxIn(list), [v0, vn] = list[0];
+    for (let i = v0 * 3; i < (v0 + vn) * 3; i++) { const k = i % 3; if (Math.abs(pos[i] - b[k]) > 1e-3 && Math.abs(pos[i] - b[k + 3]) > 1e-3) return false; }
+    return true;
+  };
+  const bulk = b => (b[3] - b[0]) * (b[4] - b[1]) * (b[5] - b[2]), rough = {};
+  let mids = null;
+  /** Whether several smaller things stand inside a box. */
+  const holdsOthers = (e, b) => {
+    if (Math.min(b[3] - b[0], b[4] - b[1]) < 0.6 || b[5] - b[2] < 0.5) return false;
+    if (!mids) {
+      mids = new Grid(4);
+      for (const o of model.elements) { if (into.has(o.i)) continue; const k = kindOf(o), c = k.group !== 'planting' && k.cat !== 'room' && boxIn(rowsOf(o)); if (c) { const x = (c[0] + c[3]) / 2, y = (c[1] + c[4]) / 2; mids.add([x, y, x, y], { i: o.i, x, y, z: (c[2] + c[5]) / 2, v: bulk(c) }); } }
+    }
+    const most = bulk(b) / 2;
+    let n = 0;
+    for (const o of mids.near([b[0], b[1], b[3], b[4]])) if (o.i !== e.i && o.v < most && o.x > b[0] && o.x < b[3] && o.y > b[1] && o.y < b[4] && o.z > b[2] && o.z < b[5] && ++n > 3) return true;
+    return false;
+  };
+  const TREE = /tree|shrub|bush|hedge|palm|oak\b|\b(maple|sycamore|poplar|birch|elm|ash|aspen|beech|cherry|dogwood|hawthorn|hickory|linden|\w*locust|magnolia|walnut|willow)\b|conifer|pine\b|spruce|\bfir\b|cedar|juniper|cypress|hemlock|larch|\byew\b/i, EVERGREEN = /conifer|pine\b|spruce|\bfir\b|cedar|juniper|cypress|hemlock|larch|\byew\b/i;
+  /** How to draw a thing that is no more than a box, if not as that box. */
+  const standIn = (group, name, w, d, h, up) => {
+    const least = Math.min(w, d), most = Math.max(w, d), says = name.replace(/[_-]+/g, ' '), living = group === 'planting' || group === 'entourage';
+    if (group === 'lighting') { // what it lights is part of it: only the top is sure, and the plan size unless that is a whole room
+      if (h < 0.35 || (up < 1.2 && least < 0.65 && h < 2.2)) return null;
+      const [x, y] = least > 1.3 ? [0.3, 0.3] : [w, d];
+      return { rough: 'spot', lift: h - 0.08, of: `${long(x)} × ${long(y)}`, make: { shape: 'box', w: x, d: y, h: 0.08, m: mat['White paint'] } };
+    }
+    if (living && /\b(sitting|standing|walking|person|people|human|(wo)?m[ae]n|girl|boy|child)\b/i.test(says)) return most > 1.3 || h < 1 || h > 2.2 ? null : { rough: 'own', make: { shape: 'person', w: Math.min(w, 0.5), d: Math.min(d, 0.3), h, m: mat['Fabric, blue'], m2: mat.Skin } };
+    if (living && least > 1.2 && most > 3 && most < 7 && h > 1 && h < 3 && /\b(car|suv|van|truck|vehicle|automobile|sedan)\b/i.test(says)) return { rough: 'own', turn: w > d ? Math.PI / 2 : 0, make: { shape: 'car', w: least, d: most, h, m: mat['Car paint'], m2: mat['Black glass'] } };
+    if ((group === 'planting' || (living && TREE.test(says))) && most < least * 1.6 && least > 0.35) return { rough: 'own', make: { shape: EVERGREEN.test(says) ? 'conifer' : h > 2.2 ? 'tree' : 'shrub', w: least, d: least, h, m: mat.Foliage, m2: mat.Bark } };
+    return null;
+  };
+
   // ---- Levels, materials and types ----
 
   const low = boxIn([...rows.values()].flat()) || [0, 0, 0, 0, 0, 3];
   const storeys = (model.storeys || []).map(([n, z], i) => [n || 'Level ' + (i + 1), Number.isFinite(z) ? z * FT : 0]);
+  // Where the levels themselves can't be read, things still say which one they are on, and most of what stands on it is at its height.
+  const onLevel = new Map();
+  if (!storeys.length) {
+    const ids = new Map();
+    for (const e of model.elements) {
+      const b = /^IFC(WALL|DOOR|FURNITURE|COLUMN|SANITARY|CURTAIN)/.test(e.t) && boxIn(rows.get(e.i) || []);
+      if (!b) continue;
+      const id = param(e, 'LevelElementId') ?? null, at = ids.get(id) || new Map(), k = Math.round(b[2] * 50), z = at.get(k) || { z: b[2], n: 0 };
+      ids.set(id, at); at.set(k, z); z.n++;
+    }
+    if (ids.size > 1) ids.delete(null);
+    const found = [...ids].map(([id, at]) => ({ id, z: [...at.values()].sort((a, b) => b.n - a.n || a.z - b.z)[0].z, n: [...at.values()].reduce((s, x) => s + x.n, 0) })).filter((l, _, all) => l.n > 2 || all.length === 1).sort((a, b) => a.z - b.z);
+    for (const { id, z } of found) { const v = Math.abs(z) < 5e-4 ? 0 : z; if (!storeys.length || v > storeys[storeys.length - 1][1] + 0.05) storeys.push(['Level ' + (storeys.length + 1), v]); onLevel.set(id, storeys.length - 1); }
+  }
   const { mat, v3, start } = seed(doc, { units: units || 'mm', name, levels: storeys.length ? storeys : [['Level 1', low[2]]] });
   const lv = doc.of('level').slice(), up = lv.slice().sort((a, b) => a.z - b.z);
-  const levelOf = (e, z) => lv[e.s] || up.filter(l => l.z < z + 0.5).pop() || up[0];
+  const levelOf = (e, z) => lv[e.s ?? onLevel.get(param(e, 'LevelElementId'))] || up.filter(l => l.z < z + 0.5).pop() || up[0];
   const topAt = (z0, z1) => up.find(l => l.z > z0 + 0.1 && Math.abs(l.z - z1) < 0.006);
+
+  // The box of something half read may run on down to the zero of a survey, a few hundred metres below. It is taken up to its level.
+  const high = up[up.length - 1].z - up[0].z + 40, lift = (a, v0, vn, z0, z1) => { for (let i = v0 * 3 + 2; i < (v0 + vn) * 3; i += 3) if (Math.abs(a[i] - z0) < 0.01) a[i] = z1; };
+  for (const list of rows.values()) for (const r of list) {
+    const b = r[3] === 36 && boxIn([r]);
+    if (!b || b[5] - b[2] < high || !boxy([r])) continue;
+    const l = up.filter(l => l.z < b[5] - 0.2).pop();
+    if (l && l.z > b[2]) { lift(pos, r[0], r[1], b[2], l.z); lift(edge, r[5], r[6], b[2], l.z); }
+  }
 
   const made = new Map(), hex = c => '#' + [c & 255, c >> 8 & 255, c >> 16 & 255].map(v => v.toString(16).padStart(2, '0')).join('');
   const newMat = (n, color, alpha = 1) => { const k = n + '|' + color + '|' + alpha; if (!made.has(k)) made.set(k, doc.add({ cat: 'material', name: n, color, hatch: hatchOf(n), ...(alpha < 0.99 ? { alpha: Math.max(0.1, +alpha.toFixed(2)) } : {}), file: true })); return made.get(k); };
@@ -183,15 +264,17 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
     return { mesh: { b: key, p, ...(open ? { open } : {}) }, solid: most.filter(m => !clear(m)), glass: most.filter(clear) };
   };
 
-  const types = new Map();
+  const types = new Map(), long = v => length(Math.round(v * 20) / 20, units || 'mm', { unit: true, den: 2 });
   /** The type an element is of, made the first time it is met. */
-  const typeOf = (e, of, group, make) => {
-    const fam = e.fam || param(e, 'Family') || '', typ = e.typ || param(e, 'Type') || '', n = typ || fam || clean(e.n) || 'Type', k = [of, group, fam, n].join('|');
+  const typeOf = (e, of, group, make, size = '') => {
+    const fam = named(e.fam || param(e, 'Family')), typ = named(e.typ || param(e, 'Type')), n = typ || fam || clean(e.n, e.id) || 'Type', all = [of, group, fam, n].join('|'), k = all + '|' + size;
     let id = types.get(k);
-    if (!id) types.set(k, id = doc.add({ cat: 'type', of, name: n, ...(fam && fam !== n ? { fam } : {}), ...(group ? { group } : {}), ...make(), file: true }));
+    if (!id) types.set(k, id = doc.add({ cat: 'type', of, name: size && types.has(all) ? `${n}, ${size}` : n, ...(fam && fam !== n ? { fam } : {}), ...(group ? { group } : {}), ...make(), file: true }));
+    types.set(all, id);
     return id;
   };
-  const clean = n => (n || '').replace(/:\d+$/, '').split(':').pop().trim();
+  /** What an element's name says without its number: "LightingFixture-4026422" is a lighting fixture. */
+  const clean = (n, id) => { const w = id && n?.endsWith('-' + id) && /^[A-Z][A-Za-z]+(?=-\d+$)/.exec(n); return w ? w[0].replace(/([a-z])([A-Z])/g, (_, a, b) => a + ' ' + b.toLowerCase()) : named((n || '').replace(/:\d+$/, '').split(':').pop().trim()); };
   /** Layers outside first, or top first, however the file gives them. */
   const layersOf = (e, thick, filed) => {
     const bands = model.layers?.[e.id]?.bands, s = model.layerSets?.[e.ls]?.layers;
@@ -209,7 +292,10 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
   const out = [], walls = [], props = {}, counts = {};
   /** Common to everything that came from the file. */
   const base = (e, cat, z0) => { const l = levelOf(e, z0), note = param(e, 'Comments'), d = z0 - l.z; return { cat, level: l.id, src: [key, e.id || String(e.i), ...(e.gid ? [e.gid] : [])], ...(note ? { note: String(note) } : {}), off: Math.abs(d) < 5e-5 ? 0 : d }; };
-  const keep = (e, el, mesh) => { const id = doc.add({ ...el, mesh }), k = el.cat === 'component' ? doc.get(el.type).group : el.cat; out.push([id, e]); counts[k] = (counts[k] || 0) + 1; return id; };
+  const keep = (e, el, mesh) => { if (el.rough) rough[el.rough] = (rough[el.rough] || 0) + 1; const id = doc.add({ ...el, mesh }), k = el.cat === 'component' ? doc.get(el.type).group : el.cat; out.push([id, e]); counts[k] = (counts[k] || 0) + 1; return id; };
+  /** A box as something you can see through: there is a thing here, but not one of this shape. */
+  let faint = null;
+  const veiled = mesh => { faint ||= doc.add({ cat: 'material', name: 'Shape not read', color: '#6f8fb3', alpha: 0.12, faint: true, file: true }); return { ...mesh, p: mesh.p.map(r => [...r.slice(0, 7), faint]) }; };
   /** Base and top the way walls and columns say them. */
   const stand = (el, z0, z1) => { const { off, ...r } = el, t = topAt(z0, z1); return { ...r, ...(off ? { base: off } : {}), ...(t ? { top: t.id } : { h: z1 - z0 }) }; };
 
@@ -221,18 +307,19 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
     else if (e.at && e.rot !== undefined || e.at && e.ex) { const r = e.rot || 0, a = [Math.cos(r), Math.sin(r)], b = boxIn(list, [0, 0], a), w = b[3] - b[0], t = b[4] - b[1]; u = (T && !curtain ? Math.abs(t - T) <= Math.abs(w - T) : w >= t) ? a : left(a); }
     let b = u && boxIn(list, [0, 0], u);
     if (!b || (b[4] - b[1] > Math.max(T, 0.05) * 1.5 + 0.12)) { const r = runs(list); if (r) { const bb = boxIn(list, [0, 0], r.u); if (!b || bb[4] - bb[1] < (b[4] - b[1]) * 0.7) { u = r.u; b = bb; if (n && dot(left(u), n) < 0) { u = mul(u, -1); b = boxIn(list, [0, 0], u); } } } }
-    const deep = b[4] - b[1], long = b[3] - b[0], type = typeOf(e, 'wall', undefined, () => {
+    const deep = b[4] - b[1], long = b[3] - b[0], only = !curtain && boxy(list), slant = only && !T && z1 - z0 > 1.5 && deep > 0.6 && deep * 4 > long; // the box round a wall that runs at an angle
+    const type = typeOf(e, 'wall', undefined, () => {
       if (curtain) {
         const panes = about.filter(p => p.t === 'IFCPLATE' && p.bb), bars = about.filter(p => p.t === 'IFCMEMBER' && p.bb), wide = p => Math.max(p.bb[3] - p.bb[0], p.bb[4] - p.bb[1]) * FT, thin = p => Math.min(p.bb[3] - p.bb[0], p.bb[4] - p.bb[1], p.bb[5] - p.bb[2]) * FT, mull = bars.length ? Math.max(0.02, median(bars.map(thin))) : 0.05;
         return { kind: 'curtain', use: 'exterior', u: panes.length ? Math.max(0.2, median(panes.map(wide)) + mull) : 1.5, v: panes.length ? Math.max(0.2, median(panes.map(p => (p.bb[5] - p.bb[2]) * FT)) + mull) : 1.5, mull, deep: Math.min(0.4, Math.max(0.05, deep)), glass: d.glass[0] || mat.Glass, frame: d.solid[0] || mat['Aluminium, dark'] };
       }
-      const layers = layersOf(e, T || deep, filed), outside = param(e, 'IsExternal') ?? !/interior|partition|internal/i.test(e.typ || '');
+      const layers = layersOf(e, T || (slant ? 0.2 : deep), filed), outside = param(e, 'IsExternal') ?? !/interior|partition|internal/i.test(e.typ || '');
       return { kind: 'basic', use: outside ? 'exterior' : 'interior', layers };
     });
     const t = curtain ? deep : T || sum(doc.get(type).layers), el = stand(base(e, 'wall', z0), z0, z1), mark = param(e, 'Mark');
     if (mark) el.mark = String(mark);
     // Bent, leaning or stepped in plan: kept as it is, since nothing here draws one.
-    if (deep > t * 1.6 + 0.1 || long < 0.05) { keep(e, { ...el, type }, { ...d.mesh, q: { length: ((param(e, 'Length') || 0) * FT) || long } }); return; }
+    if (slant || deep > t * 1.6 + 0.1 || long < 0.05) { const veil = only && (slant || (T && z1 - z0 > 1.5 && deep > 0.4 && deep * 8 > long) || holdsOthers(e, box0)), mesh = veil ? veiled(d.mesh) : d.mesh; keep(e, { ...el, type, ...(veil ? { rough: 'veil' } : {}) }, { ...mesh, q: { length: ((param(e, 'Length') || 0) * FT) || long } }); return; }
     const m = (b[1] + b[4]) / 2, at = s => mad(mul(u, s), left(u), m);
     walls.push({ e, list, el: { ...el, type, a: at(b[0]), b: at(b[3]), ...(Math.abs(t - (curtain ? doc.get(type).deep : sum(doc.get(type).layers))) > 0.0015 ? { thick: t } : {}) }, d, t, z0, z1 });
   }
@@ -257,14 +344,33 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
     const at = e.at ? pt(e.at) : null, r = e.rot || 0, u = [Math.cos(r), Math.sin(r)], d = draw(e, cat), box = list.length ? boxIn(list) : null;
     const c = at && e.cut ? mad(mad(at, u, e.cut[2] * FT), left(u), e.cut[3] * FT) : at || [(box[0] + box[3]) / 2, (box[1] + box[4]) / 2];
     const z = (at ? at[2] : box[2]) + (e.cut?.[4] ? e.cut[4][0] * FT : 0), mark = cat === 'window' ? param(e, 'Mark', 'Type Mark') : param(e, 'Mark');
-    const w = walls.find(w => w.e.i === whole(e.host)) || nearWall(c, z, u), dir = w && unit(sub(w.el.b, w.el.a)), along = !w || Math.abs(dot(dir, u)) > 0.7;
-    const W = (e.size?.[0] || (along ? e.cut?.[0] ?? e.ex?.w : e.cut?.[1] ?? e.ex?.d) || 0) * FT || (box ? (() => { const b = boxIn(list, [0, 0], dir || u); return b[3] - b[0]; })() : 0.9);
+    const only = !!box && boxy(list), thru = only && wallThrough(box), w = walls.find(w => w.e.i === whole(e.host)) || (only ? thru?.w : nearWall(c, z, u)), dir = w && unit(sub(w.el.b, w.el.a)), along = !w || Math.abs(dot(dir, u)) > 0.7;
+    const W = (e.size?.[0] || (only && !e.cut && thru ? (thru.s1 - thru.s0) / FT : along ? e.cut?.[0] ?? e.ex?.w : e.cut?.[1] ?? e.ex?.d) || 0) * FT || (box ? (() => { const b = boxIn(list, [0, 0], dir || u); return b[3] - b[0]; })() : 0.9);
     const H = (e.size?.[1] || e.cut?.[4]?.[1] || e.ex?.h || 0) * FT || (box ? box[5] - box[2] : 2.1), says = (e.fam || '') + ' ' + (e.typ || '') + ' ' + (e.n || '');
-    const type = typeOf(e, cat, undefined, () => cat === 'door' ? { shape: doorShape(says, W), w: W, h: H, frame: d.solid[1] || d.solid[0] || mat['White paint'], panel: d.solid[0] || mat['White paint'], glass: d.glass[0] || mat.Glass, ...(d.glass.length ? { glazed: true } : {}) }
+    const type = typeOf(e, cat, undefined, () => cat === 'door' ? { shape: doorShape(says, W), w: W, h: H, frame: d.solid[1] || d.solid[0] || mat['White paint'], panel: d.solid[0] || mat['White paint'], glass: d.glass[0] || mat.Glass, ...(d.glass.length || (only && /glass|glaz|lite\b|storefront/i.test(says)) ? { glazed: true } : {}) }
       : { shape: /double.?hung|\bsash\b/i.test(says) ? 'hung' : /slid/i.test(says) ? 'slider' : /awning|hopper/i.test(says) ? 'awning' : /casement/i.test(says) ? 'casement' : 'fixed', w: W, h: H, sill: w ? Math.max(0, z - lv.find(l => l.id === w.el.level).z) : 0.9, frame: d.solid[0] || mat['White paint'], glass: d.glass[0] || mat.Glass });
     const t = doc.get(type), el = { ...base(e, cat, z), type, ...(mark !== undefined ? { mark: String(mark) } : {}), ...(Math.abs(W - t.w) > 0.001 ? { w: W } : {}), ...(Math.abs(H - t.h) > 0.001 ? { h: H } : {}) };
     delete el.off;
-    if (w) { const { level, ...rest } = el; void level; keep(e, { ...rest, host: w.id, d: dot(sub(c, w.el.a), dir), sill: z - doc.z(w.el.level) }, d.mesh); } else keep(e, { ...el, at: [c[0], c[1]], rot: r }, d.mesh);
+    if (w) {
+      const { level, ...rest } = el, side = only && spread(box, w.el); void level;
+      // Its box takes in the open leaf, so it says which side that is on, though not which edge it hangs from.
+      keep(e, { ...rest, host: w.id, d: only && !e.cut && thru ? (thru.s0 + thru.s1) / 2 : dot(sub(c, w.el.a), dir), sill: z - doc.z(w.el.level), ...(only ? { rough: 'own', ...(cat === 'door' && side.n0 + side.n1 < -0.1 ? { flipY: true } : {}) } : {}) }, only ? undefined : d.mesh);
+    } else keep(e, { ...el, at: [c[0], c[1]], rot: r, ...(only ? { rough: 'veil' } : {}) }, only ? veiled(d.mesh) : d.mesh);
+  }
+  /** How far a box reaches along a wall, and to its left. */
+  function spread(b, { a, b: q }) {
+    const d = unit(sub(q, a)), p = [[b[0], b[1]], [b[3], b[1]], [b[3], b[4]], [b[0], b[4]]].map(p => sub(p, a)), s = p.map(p => dot(p, d)), n = p.map(p => cross(d, p));
+    return { s0: Math.min(...s), s1: Math.max(...s), n0: Math.min(...n), n1: Math.max(...n) };
+  }
+  /** The wall that a door known only by its box stands in: one that runs right through the box, nearest to one side of it. */
+  function wallThrough(b) {
+    let best = null, far = Infinity;
+    for (const w of near.near([b[0], b[1], b[3], b[4]])) {
+      const { a, b: q } = w.el, d = unit(sub(q, a)), r = spread(b, w.el), off = Math.min(Math.abs(r.n0), Math.abs(r.n1));
+      if (Math.min(Math.abs(d[0]), Math.abs(d[1])) > 0.05 || r.s0 < -0.05 || r.s1 > dist(a, q) + 0.05 || r.n0 > w.t / 2 || r.n1 < -w.t / 2 || w.z0 > b[2] + 0.4 || w.z1 < b[2] + 1) continue;
+      if (off < far) { far = off; best = { w, ...r }; }
+    }
+    return best;
   }
   const doorShape = (s, w) => /overhead|garage|roll(ing|er)|sectional/i.test(s) ? 'garage' : /bi-?fold/i.test(s) ? 'bifold' : /pocket/i.test(s) ? 'pocket' : /slid|bypass|patio/i.test(s) ? 'sliding' : /opening|cased/i.test(s) ? 'cased' : /double|pair/i.test(s) || w > 1.35 ? 'double' : 'single';
 
@@ -290,15 +396,23 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
 
   function loose(e, list, group) {
     const r = e.rot || 0, u = [Math.cos(r), Math.sin(r)], b = boxIn(list, [0, 0], u), d = draw(e, group), size = [b[3] - b[0], b[4] - b[1], b[5] - b[2]].map(v => Math.max(0.01, v)), at = mad(mul(u, (b[0] + b[3]) / 2), left(u), (b[1] + b[4]) / 2);
+    const only = boxy(list), as = only && standIn(group, `${e.fam || ''} ${e.typ || ''} ${e.n || ''}`, ...size, base(e, 'component', b[2]).off || 0), mark = param(e, 'Mark') ? { mark: String(param(e, 'Mark')) } : {};
+    if (as) {
+      const type = typeOf(e, 'component', group, () => as.make, as.of || `${long(as.make.w)} × ${long(as.make.h)}`);
+      keep(e, { ...base(e, 'component', b[2] + (as.lift || 0)), type, at, rot: r + (as.turn || 0), rough: as.rough, ...mark }, undefined);
+      return;
+    }
+    const veil = only && (/\b(path of travel|clearance|clear (floor )?space|egress|turning (circle|radius|space))\b/i.test(`${e.fam || ''} ${e.typ || ''}`) || holdsOthers(e, b)); // or marks out room to move in
     const type = typeOf(e, 'component', group, () => ({ shape: 'box', w: size[0], d: size[1], h: size[2], m: d.solid[0] || d.glass[0] || mat['White paint'], m2: d.solid[1] || d.solid[0] || mat['White paint'] })), t = doc.get(type);
-    keep(e, { ...base(e, 'component', b[2]), type, at, rot: r, ...(Math.abs(size[0] - t.w) > 0.01 || Math.abs(size[1] - t.d) > 0.01 ? { size: [size[0], size[1]] } : {}), ...(param(e, 'Mark') ? { mark: String(param(e, 'Mark')) } : {}) }, d.mesh);
+    keep(e, { ...base(e, 'component', b[2]), type, at, rot: r, ...(Math.abs(size[0] - t.w) > 0.01 || Math.abs(size[1] - t.d) > 0.01 ? { size: [size[0], size[1]] } : {}), ...mark, ...(only ? { rough: veil ? 'veil' : 'box' } : {}) }, veil ? veiled(d.mesh) : d.mesh);
   }
 
-  function lump(e, list, cat) { // stairs and railings: always as drawn
-    const b = boxIn(list), d = draw(e, cat), m = d.solid[0] || mat[PLAIN[cat]], n = (k, f) => { const v = param(e, k); return typeof v === 'number' ? v * FT : f; };
-    const type = typeOf(e, cat, undefined, () => cat === 'stair' ? { rise: n('RiserHeight', 0.18), going: n('TreadLength', 0.28), w: 1.1, m, side: d.solid[1] || m, open: false } : { h: Math.min(1.4, Math.max(0.3, n('Height', 1))), infill: d.glass.length ? 'glass' : 'balusters', m, rail: d.solid[1] || m, ...(d.glass.length ? { glass: d.glass[0] } : {}) });
+  function lump(e, list, cat) { // stairs and railings: always as drawn, if a shape is all there is
+    const only = list.every(r => boxy([r])), b = boxIn(list), X = b[3] - b[0], Y = b[4] - b[1], rail = only && cat === 'railing' && list.length === 1 && Math.min(X, Y) < 0.25 && Math.max(X, Y) > 0.4 && b[5] - b[2] > 0.5 && b[5] - b[2] < 1.7, d = draw(e, cat), m = d.solid[0] || mat[PLAIN[cat]], n = (k, f) => { const v = param(e, k); return typeof v === 'number' ? v * FT : f; };
+    const type = typeOf(e, cat, undefined, () => cat === 'stair' ? { rise: n('RiserHeight', 0.18), going: n('TreadLength', 0.28), w: 1.1, m, side: d.solid[1] || m, open: false } : { h: rail ? b[5] - b[2] : Math.min(1.4, Math.max(0.3, n('Height', 1))), infill: d.glass.length ? 'glass' : 'balusters', m, rail: d.solid[1] || m, ...(d.glass.length ? { glass: d.glass[0] } : {}) }, rail ? long(b[5] - b[2]) : '');
     const { off, ...el } = base(e, cat, b[2]), t = cat === 'stair' && topAt(b[2], b[5]);
-    keep(e, { ...el, type, ...(off ? { [cat === 'stair' ? 'base' : 'off']: off } : {}), ...(t ? { top: t.id } : cat === 'stair' ? { h: b[5] - b[2] } : {}) }, { ...d.mesh, q: cat === 'stair' ? { risers: param(e, 'NumberOfRiser'), riser: n('RiserHeight'), going: n('TreadLength') } : { length: n('Length') } });
+    if (rail) { const x = (b[0] + b[3]) / 2, y = (b[1] + b[4]) / 2; keep(e, { ...el, type, ...(off ? { off } : {}), pts: X > Y ? [[b[0], y], [b[3], y]] : [[x, b[1]], [x, b[4]]], rough: 'own' }, undefined); return; }
+    keep(e, { ...el, type, ...(only ? { rough: 'veil' } : {}), ...(off ? { [cat === 'stair' ? 'base' : 'off']: off } : {}), ...(t ? { top: t.id } : cat === 'stair' ? { h: b[5] - b[2] } : {}) }, { ...(only ? veiled(d.mesh) : d.mesh), q: cat === 'stair' ? { risers: param(e, 'NumberOfRiser'), riser: n('RiserHeight'), going: n('TreadLength') } : { length: n('Length') } });
   }
 
   // ---- Walls first, since doors and rooms are found by them ----
@@ -406,13 +520,20 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
     if (ps?.length) props[doc.get(id).src[1]] = ps;
   }
 
+  // ---- Where the building is ----
+
+  const stuff = out.flatMap(([id, e]) => { const el = doc.get(id), box = el.rough !== 'spot' && boxIn(rowsOf(e)); return box ? [{ box, cat: categoryOf(el, doc) }] : []; });
+  for (const r of doc.of('room')) { const [x0, y0, x1, y1] = bounds(r.poly || [r.at]), z = doc.z(r.level); stuff.push({ box: [x0, y0, z, x1, y1, z + 1], cat: 'room' }); }
+  const main = mainGroup(stuff);
+  if (main) doc.set(doc.project.id, { main: main.box });
+
   // Seed materials nothing uses only crowd the list.
   const used = new Set();
   for (const e of doc.els.values()) if (e.cat === 'type') { for (const y of e.layers || []) used.add(y.m); for (const k of ['m', 'm2', 'frame', 'panel', 'glass', 'side', 'rail']) used.add(e[k]); } else if (e.mesh) for (const p of e.mesh.p) used.add(p[7]);
   for (const id of Object.values(mat)) if (!used.has(id)) doc.remove(id);
   doc.seen.clear();
   tell(jobs.length, jobs.length);
-  return { doc, blob, counts, start: v3 || start, none: none.length, spare: spare.size };
+  return { doc, blob, counts, start: v3 || start, none: none.length, spare: spare.size, rough, main };
 }
 
 /** What the file says about an element, without what the reader notes for itself. */

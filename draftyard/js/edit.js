@@ -8,7 +8,7 @@ const near = (p, q) => dist(p, q) < 0.013;
 // Changes that only say where a thing is. Anything else changes its shape.
 const PLACING = new Set(['at', 'rot', 'flipX', 'flipY', 'd', 'sill', 'host', 'level', 'off', 'base', 'mark', 'note', 'tag', 'pin', 'bounding']);
 /** An imported element that is being reshaped lets go of the mesh it came with. One that is only moved keeps it. */
-export const shaped = patch => Object.keys(patch).every(k => PLACING.has(k)) ? patch : { ...patch, mesh: undefined };
+export const shaped = patch => Object.keys(patch).every(k => PLACING.has(k)) ? patch : { ...patch, mesh: undefined, rough: undefined };
 /** Whether something goes wherever its wall goes. */
 export const rides = (e, doc) => HOSTED.has(e.cat) && !!doc.get(e.host)?.a;
 

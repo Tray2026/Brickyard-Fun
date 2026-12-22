@@ -76,7 +76,7 @@ export const askText = (title, value = '', label = 'Name', yes = 'OK') => new Pr
 
 let noteTimer = 0;
 /** A short message at the foot of the screen. */
-export function note(text, action, { bad } = {}) {
+export function note(text, action, { bad, stay } = {}) {
   let el = document.getElementById('note');
   if (!el) { el = h('div', { id: 'note', role: 'status' }); layer().append(el); }
   el.className = bad ? 'bad' : '';
@@ -85,7 +85,7 @@ export function note(text, action, { bad } = {}) {
   if (action) el.append(button(action.label, () => { shut(); action.run(); }, { cls: 'plain' }));
   if (bad) el.append(button('Dismiss', shut, { ico: 'close', cls: 'only' }));
   void el.offsetWidth; el.classList.add('up'); note.hide = shut;
-  clearTimeout(noteTimer); noteTimer = setTimeout(shut, bad ? 12000 : action ? 7000 : 3200);
+  clearTimeout(noteTimer); noteTimer = setTimeout(shut, stay ? 30000 : bad ? 12000 : action ? 7000 : 3200);
 }
 
 /** Type a value right on the drawing. */

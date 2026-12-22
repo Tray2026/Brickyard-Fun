@@ -185,6 +185,8 @@ export class App {
     return (l.find(l => Math.abs(l.z) < 0.01) || l[0])?.id;
   }
   levelAbove(id) { const z = this.doc.z(id); return this.doc.levels().find(l => l.z > z + 0.5)?.id || null; }
+  /** What views are fitted to: the building, or everything where nothing stands far from it. */
+  get main() { return this.doc.project.main || this.model.box; }
   world() {
     if (this.worldBox) return this.worldBox;
     const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
@@ -200,7 +202,7 @@ export class App {
     return V3.norm([e * Math.cos(t) - n * Math.sin(t), e * Math.sin(t) + n * Math.cos(t), Math.max(0.07, z)]);
   }
   markAt(v) {
-    const b = this.model.box || [-5, -5, 0, 5, 5, 3], F = FACING[v.dir];
+    const b = this.main || [-5, -5, 0, 5, 5, 3], F = FACING[v.dir];
     return v.mark || [(b[0] + b[3]) / 2 - F[0] * ((b[3] - b[0]) / 2 + 4), (b[1] + b[4]) / 2 - F[1] * ((b[4] - b[1]) / 2 + 4)];
   }
 

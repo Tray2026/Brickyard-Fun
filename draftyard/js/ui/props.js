@@ -42,11 +42,14 @@ function contents(app) {
   return [head(app, els, els.length > 1 ? `${els.length} ${C.name.toLowerCase()}` : els[0].cat === 'component' ? familyOf(app.doc.typeOf(els[0])) || app.doc.typeOf(els[0]).name || C.one : C.one, typed ? '' : els[0].fam || '', typed), elementSections(app, els), fromFile(app, els)];
 }
 
+/** Where the look of something came from, when the Revit file gave no more than its size. */
+const ROUGH = { box: 'The right size, but its shape couldn’t be read', veil: 'Its size only: its shape couldn’t be read', own: 'Place and size from the Revit file', spot: 'Place from the Revit file' };
+
 function head(app, els, name, sub, typed) {
   const { doc } = app, one = els[0], out = h('div.head');
   if (!typed) { out.append(h('div.what', h('div', h('b', name), sub && h('small', sub)))); return out; }
   const type = els.every(e => e.type === one.type) ? one.type : null;
-  out.append(h('div.what', h('div', h('b', name), one.src && h('small', app.model.geo.get(one.id)?.came ? 'As drawn in the Revit file' : one.mesh === undefined && one.cat === 'wall' && one.attach ? 'From the Revit file, up to its roof' : 'From the Revit file'))));
+  out.append(h('div.what', h('div', h('b', name), one.src && h('small', ROUGH[one.rough] || (app.model.geo.get(one.id)?.came ? 'As drawn in the Revit file' : one.mesh === undefined && one.cat === 'wall' && one.attach ? 'From the Revit file, up to its roof' : 'From the Revit file')))));
   out.append(app.ui.typeButton({ of: doc.get(one.type).of, value: type, big: true, filter: t => sameGroup(doc.get(one.type), t), set: id => app.edit('Change type', () => { for (const e of els) doc.set(e.id, E.shaped({ type: id, ...(e.cat === 'door' || e.cat === 'window' ? { w: undefined, h: undefined } : {}), thick: undefined })); }) }));
   out.append(h('div.acts', button('Edit type', () => app.ui.editType(type || one.type), { ico: 'edit' }), button('All like this', () => app.run('all'))));
   return out;

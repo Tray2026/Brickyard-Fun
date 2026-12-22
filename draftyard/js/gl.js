@@ -65,6 +65,7 @@ void main(){
   bool back=gl_FrontFacing==uMirror;
   if(uBoxed&&(any(lessThan(vP,uB0))||any(greaterThan(vP,uB1)))) discard;
   float d=dot(vP,uF);
+  bool veil=vH==15u; if(veil&&(uCut||uMode==2)) discard; // a shape nobody knows: an outline in drawings, a breath of colour in 3D
   vec3 c=vC.rgb; float a=vC.a;
   if(uCap||(back&&(vF&384u)==0u&&(uCut||uBoxed))){ // 256: a sheet, with no inside to fill
     vec3 f=uPoche>0.?mix(uPaper,uInk,uPoche):mix(uPaper,c,.5);
@@ -83,7 +84,7 @@ void main(){
     vec3 amb=mix(vec3(.53,.51,.49),vec3(.80,.825,.86),n.z*.5+.5)+.05*dot(n,-uF);
     float k=max(dot(n,uSun),0.); if(uShadows&&k>0.) k*=lit(vP,n);
     c*=amb+vec3(.40,.375,.33)*k;
-    a=a<.99?max(a,.25+.5*pow(1.-abs(dot(n,-uF)),3.)):a;
+    a=a<.99&&!veil?max(a,.25+.5*pow(1.-abs(dot(n,-uF)),3.)):a;
   }
   if(uFade>0.) c=mix(c,uPaper,clamp(d/uFade,0.,1.)*.55);
   if((vF&8u)!=0u) c=mix(c,uPaper,.6);
@@ -98,7 +99,7 @@ in vec3 vP; flat in vec4 vC; flat in uint vF; flat in uint vH; flat in uint vId;
 uniform bool uCut,uMirror,uBoxed,uCap; uniform vec3 uF,uB0,uB1; uniform float uFar; out vec4 o;
 void main(){
   bool back=gl_FrontFacing==uMirror;
-  if(uBoxed&&(any(lessThan(vP,uB0))||any(greaterThan(vP,uB1)))) discard;
+  if(vH==15u||(uBoxed&&(any(lessThan(vP,uB0))||any(greaterThan(vP,uB1))))) discard; // what stands in it can be picked through it
   if(uCut&&(!back||(vF&256u)!=0u)&&dot(vP,uF)>uFar) discard;
   uint k=(vF&64u)!=0u&&!uCap&&!(back&&uCut)?0u:vId;
   o=vec4(float(k&255u),float((k>>8)&255u),float((k>>16)&255u),255.)/255.;

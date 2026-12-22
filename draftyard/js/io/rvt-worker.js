@@ -20,7 +20,8 @@ onmessage = async ({ data: { file, name, key, units, wasm } }) => {
     step('fetch');
     await reader(wasm);
     step('open');
-    const f = new RvtFile(new Uint8Array(await file.arrayBuffer()));
+    // A piece at a time, as the reader asks for it: a big file would take memory the building needs.
+    const ask = new FileReaderSync(), f = RvtFile.open(file.size, (from, to) => new Uint8Array(ask.readAsArrayBuffer(file.slice(from, to))));
     info = JSON.parse(f.info());
     const pic = f.preview();
     postMessage({ type: 'info', info, preview: pic || null });
@@ -43,10 +44,10 @@ onmessage = async ({ data: { file, name, key, units, wasm } }) => {
 
 /** What is worth telling someone about the import, small enough to keep with the project. */
 function summary(name, info, r, p, all) {
-  const d = r?.diagnostics || {}, x = d.exported || {};
+  const d = r?.diagnostics || {};
   return {
-    file: name, version: info.version, build: info.build, saved: info.saved, support: d.input?.release_support, counts: p.counts, all,
-    levels: p.doc.levels().length, boxes: x.bounding_box_bodies || 0, shapeless: p.none, rooms: p.spare,
+    file: name, version: info.version, build: info.build, saved: info.saved, support: d.input?.release_support, counts: p.counts, all, rough: p.rough, apart: !!p.main,
+    levels: p.doc.levels().length, shapeless: p.none, rooms: p.spare,
     phase: d.room_phase_fallback?.phase, partial: !!r?.partial,
     skipped: (d.skipped || []).map(s => ({ reason: s.reason, count: s.count, classes: Object.entries(s.classes || {}).sort((a, b) => b[1] - a[1]).slice(0, 6), phase: s.phase })).slice(0, 40),
     warnings: (d.warnings || []).slice(0, 40), notes: (r?.notes || []).slice(0, 40),

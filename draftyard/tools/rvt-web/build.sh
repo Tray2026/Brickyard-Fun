@@ -7,6 +7,7 @@ set -e
 cd "$(dirname "$0")"
 OUT=../../rvt
 TARGET="${CARGO_TARGET_DIR:-target}"
+./vendor.sh
 cargo build --release --locked --target wasm32-unknown-unknown
 rm -rf "$OUT" && mkdir -p "$OUT"
 wasm-bindgen --target web --no-typescript --out-dir "$OUT" --out-name rvt \

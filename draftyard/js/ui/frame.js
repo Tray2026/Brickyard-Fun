@@ -100,7 +100,7 @@ export function footBar(app) {
       items.push(h('span.rule'));
     }
     items.push(small('Snap to points', 'snap', () => { app.setPref('snap', !app.prefs.snap); app.emit('note', app.prefs.snap ? 'Snapping on' : 'Snapping off'); }, app.prefs.snap), small('Add to the selection with each tap', 'multi', () => { app.multi = !app.multi; draw(); app.emit('note', app.multi ? 'Each tap adds to the selection' : 'Each tap selects one thing'); }, !!app.multi));
-    if (!p.table) items.push(small('Fit to view', 'fit', () => p.fit(), undefined, { key: 'ZF' }));
+    if (!p.table) items.push(small('Fit to view', 'fit', () => p.fit(null, true), undefined, { key: 'ZF' }));
     fill(rest, items); say();
   });
   for (const n of ['open', 'view', 'temp', 'prefs', 'doc']) app.on(n, draw);
@@ -135,7 +135,7 @@ const FACES = [['Top', 'rotateX(90deg)', 0, Math.PI / 2], ['Front', '', 0, 0], [
 export function cubes(app) {
   const box = el('cubes'), made = new Map();
   const turn = (pane, yaw, pitch) => {
-    const { cam } = pane, b = app.model.box, to = { yaw: near(yaw, cam.yaw), pitch }, from = { yaw: cam.yaw, pitch: cam.pitch }, t0 = performance.now();
+    const { cam } = pane, b = app.main, to = { yaw: near(yaw, cam.yaw), pitch }, from = { yaw: cam.yaw, pitch: cam.pitch }, t0 = performance.now();
     const about = b ? [0, 1, 2].map(i => (b[i] + b[i + 3]) / 2) : cam.t.slice(), quick = matchMedia('(prefers-reduced-motion: reduce)').matches;
     const step = () => { const k = quick ? 1 : Math.min(1, (performance.now() - t0) / 260), s = k * k * (3 - 2 * k); cam.yaw = from.yaw + (to.yaw - from.yaw) * s; cam.pitch = from.pitch + (to.pitch - from.pitch) * s; cam.t = about.slice(); cam.aim(); app.invalidate(); if (k < 1 && app.panes.includes(pane)) requestAnimationFrame(step); else { pane.fit(); } };
     step();
