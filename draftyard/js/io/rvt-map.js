@@ -208,7 +208,7 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
 
   const out = [], walls = [], props = {}, counts = {};
   /** Common to everything that came from the file. */
-  const base = (e, cat, z0) => { const l = levelOf(e, z0), note = param(e, 'Comments'), d = z0 - l.z; return { cat, level: l.id, src: [key, e.id || String(e.i)], ...(note ? { note: String(note) } : {}), off: Math.abs(d) < 5e-5 ? 0 : d }; };
+  const base = (e, cat, z0) => { const l = levelOf(e, z0), note = param(e, 'Comments'), d = z0 - l.z; return { cat, level: l.id, src: [key, e.id || String(e.i), ...(e.gid ? [e.gid] : [])], ...(note ? { note: String(note) } : {}), off: Math.abs(d) < 5e-5 ? 0 : d }; };
   const keep = (e, el, mesh) => { const id = doc.add({ ...el, mesh }), k = el.cat === 'component' ? doc.get(el.type).group : el.cat; out.push([id, e]); counts[k] = (counts[k] || 0) + 1; return id; };
   /** Base and top the way walls and columns say them. */
   const stand = (el, z0, z1) => { const { off, ...r } = el, t = topAt(z0, z1); return { ...r, ...(off ? { base: off } : {}), ...(t ? { top: t.id } : { h: z1 - z0 }) }; };
