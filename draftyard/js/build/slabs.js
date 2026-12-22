@@ -33,7 +33,7 @@ function board(M, p, q, zp, zq, up, d, m, t) {
 export function gridLines(M, ring, z, gap) {
   const xs = ring.map(p => p[0]), ys = ring.map(p => p[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
   for (const k of [0, 1]) {
-    const [lo, hi, a, b] = k ? [y0, y1, x0, x1] : [x0, x1, y0, y1], n = Math.floor((hi - lo) / gap), pad = (hi - lo - n * gap) / 2;
+    const [lo, hi] = k ? [y0, y1] : [x0, x1], n = Math.floor((hi - lo) / gap), pad = (hi - lo - n * gap) / 2;
     for (let i = 0; i <= n; i++) {
       const c = lo + pad + i * gap, hits = [];
       if (c <= lo + 1e-4 || c >= hi - 1e-4) continue;

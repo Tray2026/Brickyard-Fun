@@ -75,7 +75,7 @@ export function asRevit(doc, model, { turn = 0.3, shift = [12, -7], up = 0 } = {
   }
   // Doors and windows: their own shape, and the hole each needs.
   for (const cat of ['door', 'window', 'opening']) for (const e of doc.of(cat)) {
-    const p = model.place(e), t = doc.typeOf(e), w = e.w || t.w, h = e.h || t.h, wall = index.get(e.host), r = p.turn, flat = Math.atan2(p.d[1], p.d[0]);
+    const p = model.place(e), t = doc.typeOf(e), w = e.w || t.w, h = e.h || t.h, wall = index.get(e.host), r = p.turn;
     if (cat === 'opening') {
       const host = entities[wall], x = dot(sub(p.at, wallAt(host)), rot([1, 0], host.rotation_radians - turn));
       extra.push({ kind: 'WallCutOpening', host: wall, number: 1, tag: String(300000 + e.id), name: 'Opening', cutter_global_id: null, reference_from: wall, outline_feet: [[x - w / 2, 0], [x + w / 2, 0], [x + w / 2, h], [x - w / 2, h]].map(q => [q[0] / FT, (q[1] + p.z - (host.location_feet[2] * FT - up)) / FT]), axis_turn_radians: 0, plane_offset_feet: 0, thickness_feet: (p.T + 0.02) / FT, recess: false, quantities: false });
@@ -87,7 +87,6 @@ export function asRevit(doc, model, { turn = 0.3, shift = [12, -7], up = 0 } = {
     sizes[i] = { width_feet: w / FT, height_feet: h / FT };
     const made = runs(e.id, t);
     if (made.some(r => r.material_index !== null)) seen[i] = made;
-    void flat;
   }
   function wallAt(host) { const q = rot([host.location_feet[0] * FT - shift[0], host.location_feet[1] * FT - shift[1]], -turn); return q; }
   for (const cat of ['floor', 'ceiling', 'roof']) for (const e of doc.of(cat)) {

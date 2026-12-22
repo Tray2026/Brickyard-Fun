@@ -352,7 +352,7 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
     const t = doc.get(type), el = { ...base(e, cat, z), type, ...(mark !== undefined ? { mark: String(mark) } : {}), ...(Math.abs(W - t.w) > 0.001 ? { w: W } : {}), ...(Math.abs(H - t.h) > 0.001 ? { h: H } : {}) };
     delete el.off;
     if (w) {
-      const { level, ...rest } = el, side = only && spread(box, w.el); void level;
+      const { level, ...rest } = el, side = only && spread(box, w.el);
       // Its box takes in the open leaf, so it says which side that is on, though not which edge it hangs from.
       keep(e, { ...rest, host: w.id, d: only && !e.cut && thru ? (thru.s0 + thru.s1) / 2 : dot(sub(c, w.el.a), dir), sill: z - doc.z(w.el.level), ...(only ? { rough: 'own', ...(cat === 'door' && side.n0 + side.n1 < -0.1 ? { flipY: true } : {}) } : {}) }, only ? undefined : d.mesh);
     } else keep(e, { ...el, at: [c[0], c[1]], rot: r, ...(only ? { rough: 'veil' } : {}) }, only ? veiled(d.mesh) : d.mesh);

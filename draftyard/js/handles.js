@@ -1,8 +1,6 @@
 // What appears around a selected element: grips to pull, arrows to flip, and
 // temporary dimensions whose numbers can be tapped and changed.
 import { categoryOf } from './catalog.js';
-import { gridX } from './dims.js';
-import { FACING } from './pane.js';
 import { area, dist, dot, left, lineX, mad, mid, nearest, sub, unit } from './geom.js';
 import { HOSTED } from './model.js';
 import { theme } from './theme.js';
@@ -113,7 +111,7 @@ export const dimAt = (hits, x, y) => hits.find(h => Math.abs(x - h.at[0]) < h.w 
  */
 export function gripsFor(app, pane, e) {
   const { doc, model } = app, g = [], plan = pane.isPlan, own = new Set([e.id]);
-  const off = (p, v, px) => { const a = pane.flat ? null : null; void a; return { p, dx: v[0] * px, dy: -v[1] * px }; };
+  const off = (p, v, px) => ({ p, dx: v[0] * px, dy: -v[1] * px });
   if (!plan && pane.flat) return upright(app, pane, e);
   if (!plan) return e.cat === 'wall' && e.a ? wallEnds(app, e, model.z(e)) : [];
   switch (e.cat) {
@@ -127,10 +125,10 @@ export function gripsFor(app, pane, e) {
     case 'door': case 'window': case 'opening': {
       const pl = model.place(e), t = doc.typeOf(e);
       if (!pl || e.cat === 'opening') break;
-      const u = [Math.cos(pl.turn), Math.sin(pl.turn)], n = left(u), k = (e.w || t.w) / 2, s = e.flipY ? -1 : 1, deep = e.cat === 'door' && ['single', 'double'].includes(t.shape) ? (e.w || t.w) / (t.shape === 'double' ? 2 : 1) : 0.1;
+      const u = [Math.cos(pl.turn), Math.sin(pl.turn)], n = left(u), s = e.flipY ? -1 : 1, deep = e.cat === 'door' && ['single', 'double'].includes(t.shape) ? (e.w || t.w) / (t.shape === 'double' ? 2 : 1) : 0.1;
       g.push({ ...off(mad(pl.at, n, s * (pl.T / 2 + deep)), [n[0] * s, n[1] * s], 22), shape: 'flip', turn: Math.atan2(-n[1], n[0]), tip: 'Flip in and out', tap: () => app.edit('Flip', () => doc.set(e.id, E.shaped({ flipY: !e.flipY }))) });
       if (e.cat === 'door') g.push({ ...off(mad(mad(pl.at, u, 0), n, -s * pl.T / 2), [-n[0] * s, -n[1] * s], 22), shape: 'flip', turn: Math.atan2(-u[1], u[0]), tip: 'Swap the hinge side', tap: () => app.edit('Flip', () => doc.set(e.id, E.shaped({ flipX: !e.flipX }))) });
-      void k; break;
+      break;
     }
     case 'floor': case 'ceiling': case 'roof': {
       if (!e.poly || e.poly.length > 60) break;
@@ -179,13 +177,12 @@ function wallEnds(app, e, z) {
 }
 
 function upright(app, pane, e) {
-  const { doc, model } = app, g = [], { R } = pane.cam;
+  const { doc, model } = app, g = [];
   if (e.cat === 'wall' && e.a && !e.attach) {
     const c = pane.cam.page([...mid(e.a, e.b), 0])[0], z0 = model.z(e), z1 = model.topOf(e), lift = v => { const l = doc.levels().find(l => Math.abs(l.z - v) < 0.02); return l && l.z > z0 + 0.2 ? { top: l.id, topOff: 0 } : { top: null, h: Math.max(0.1, v - z0) }; };
     g.push({ p: [c, z1], shape: 'tri', turn: -Math.PI / 2, tip: 'Top', move: v => v[1] > z0 + 0.1 && doc.set(e.id, E.shaped(lift(v[1]))) });
     g.push({ p: [c, z0], shape: 'tri', turn: Math.PI / 2, tip: 'Base', move: v => v[1] < z1 - 0.1 && doc.set(e.id, E.shaped({ base: v[1] - doc.z(e.level) })) });
   }
-  void R; void FACING; void gridX;
   return g;
 }
 

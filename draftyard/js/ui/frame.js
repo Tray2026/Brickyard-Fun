@@ -26,6 +26,7 @@ export function topBar(app) {
     fill(tabs, RIBBON.map(([n]) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(n === tab), class: n === 'Modify' && app.sel.size ? 'live' : '', onclick: () => { back = null; show(n); } }, n)));
     fill(body, RIBBON.find(r => r[0] === t)[1].map(g => h('div.group', { role: 'group' }, g.map(n => { const c = COMMANDS[n], b = button(c.label, e => app.run(n, e.currentTarget), { ico: c.icon, cls: n === 'delete' ? 'danger' : '', title: `${c.label}${c.key ? ` (${keyName(c.key)})` : ''}${c.tip ? '. ' + c.tip : ''}` }); cells.set(n, b); return b; }))));
     body.scrollLeft = 0; mend();
+    tabs.querySelector('[aria-selected=true]').scrollIntoView({ block: 'nearest', inline: 'nearest' });
   };
   const mend = () => {
     if (!app.doc) return;
@@ -99,7 +100,8 @@ export function footBar(app) {
       items.push(small('Hide or isolate for now', 'isolate', e => menu(e.currentTarget, [cmd(app, 'isolate'), cmd(app, 'tempHide'), '-', cmd(app, 'tempReset')]), !!app.temp && !app.temp.quiet), small('Show hidden things', 'reveal', () => app.run('reveal'), app.reveal === p, { key: 'RH' }));
       items.push(h('span.rule'));
     }
-    items.push(small('Snap to points', 'snap', () => { app.setPref('snap', !app.prefs.snap); app.emit('note', app.prefs.snap ? 'Snapping on' : 'Snapping off'); }, app.prefs.snap), small('Add to the selection with each tap', 'multi', () => { app.multi = !app.multi; draw(); app.emit('note', app.multi ? 'Each tap adds to the selection' : 'Each tap selects one thing'); }, !!app.multi));
+    if (!p.table) items.push(small('Snap to points', 'snap', () => { app.setPref('snap', !app.prefs.snap); app.emit('note', app.prefs.snap ? 'Snapping on' : 'Snapping off'); }, app.prefs.snap));
+    items.push(small('Add to the selection with each tap', 'multi', () => { app.multi = !app.multi; draw(); app.emit('note', app.multi ? 'Each tap adds to the selection' : 'Each tap selects one thing'); }, !!app.multi));
     if (!p.table) items.push(small('Fit to view', 'fit', () => p.fit(null, true), undefined, { key: 'ZF' }));
     fill(rest, items); say();
   });

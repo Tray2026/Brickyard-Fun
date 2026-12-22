@@ -82,7 +82,7 @@ export function materials(app, first) {
     const all = doc.of('material').sort((a, b) => a.name.localeCompare(b.name)), m = doc.get(id) || all[0], set = (label, patch) => app.edit(label, () => doc.set(m.id, patch)), used = materialUses(app, m.id);
     const pic = h('canvas'); pic.width = 480; pic.height = 160; Object.assign(pic.style, { width: '100%', height: '80px' }); swatch(pic.getContext('2d'), [0, 0, 480, 160], m, 2);
     const names = h('div.names', all.map(x => h('button', { type: 'button', class: x.id === m.id ? 'on' : '', onclick: () => { id = x.id; draw(); } }, h('i.chip', { style: { background: x.color } }), h('span.what', x.name)))), was = document.querySelector('.mats .names')?.scrollTop;
-    if (was) requestAnimationFrame(() => { names.scrollTop = was; });
+    requestAnimationFrame(() => { const on = names.querySelector('.on'); names.scrollTop = was ?? (on ? on.offsetTop - names.offsetTop - (names.clientHeight - on.offsetHeight) / 2 : 0); });
     return h('div.mats', names, h('div', { style: { overflowY: 'auto' } }, h('div.stack', pic, h('div', { style: { display: 'grid', gap: '6px' } }, [{ kind: 'text', label: 'Name', value: m.name, set: s => { if (!s.trim()) return false; set('Rename material', { name: s.trim() }); } }, { kind: 'color', label: 'Colour', value: m.color, set: v => set('Change colour', { color: v }) }, { kind: 'select', label: 'Pattern', value: m.hatch || 0, options: FINISHES.map((n, i) => [i, n]), set: v => set('Change pattern', { hatch: +v }) }, { kind: 'number', label: 'See-through', suffix: '%', value: Math.round((1 - (m.alpha ?? 1)) * 100), min: 0, max: 95, set: v => set('Change transparency', { alpha: v > 0 ? 1 - v / 100 : undefined }) }].map(r => row(app, r))),
       h('p.quiet', used.length ? 'Used in ' + used.slice(0, 6).join(', ') + (used.length > 6 ? ` and ${used.length - 6} more` : '') : 'Not used yet'), h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } }, button('Copy', () => { id = app.edit('Duplicate material', () => { const c = { ...m, name: m.name + ' copy' }; delete c.id; return doc.add(c); }); draw(); }, { ico: 'duplicate' }), !used.length && all.length > 1 && button('Delete', () => { app.edit('Delete material', () => doc.remove(m.id)); }, { ico: 'trash', cls: 'danger' })))));
   }, null, { wide: 660 });
@@ -180,7 +180,7 @@ export function settings(app, theme) {
 }
 export const guessUnits = () => /^en-(US|LR)|^my/.test(navigator.language || '') ? 'ft' : 'mm';
 
-export function help(app) {
+export function help() {
   const keys = [...Object.values(COMMANDS)].filter(c => /^[A-Z0-9]{2}$/.test(c.key || '')).sort((a, b) => a.key.localeCompare(b.key)), T = (a, b) => h('tr', h('td', { style: { width: '120px' } }, a), h('td', b));
   dialog('Help', h('div.stack',
     h('div', h('h3', 'On a touch screen'), h('table.keys', T('One finger', 'Uses the current tool. With Select, drag empty space to move around'), T('Two fingers', 'Move and zoom. In 3D, twist to turn'), T('Three fingers', 'Look around in 3D'), T('Hold', 'Menu for whatever is under your finger'), T('Double tap', 'Open a view mark, change a number, or select joined walls'), T('Pencil', 'Draws and selects like a mouse'))),
@@ -189,6 +189,5 @@ export function help(app) {
     h('div.prose', h('h3', 'Working with Revit files'), h('ul', h('li', 'Open an .rvt file and it is read here on your device. It is never uploaded.'), h('li', 'Revit’s format isn’t published, so reading it is a best effort. Files from Revit 2023 to 2025 come through best. After opening one you get a report of what was and wasn’t read.'), h('li', 'Nothing but Revit can write .rvt files. To go back to Revit, export IFC here and open or link that there.'))),
     h('div.prose', h('h3', 'About'), h('p', 'Draftyard keeps projects in this browser. Save a copy as a file to move one elsewhere or keep it safe.'), h('p.quiet', 'Revit files are read by ', h('a', { href: 'https://github.com/DrunkOnJava/rvt-rs', target: '_blank', rel: 'noopener' }, 'rvt-rs'), ' (Apache 2.0, changed here to use less memory). Faces are filled by earcut (ISC). Type is Barlow (Open Font License). Draftyard is an independent project and is not affiliated with Autodesk. Revit is a trademark of Autodesk.')),
   ), [{ label: 'Close', primary: true }], { wide: 720 });
-  void app;
 }
 export { UNCUT, askText };

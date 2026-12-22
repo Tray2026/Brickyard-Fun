@@ -58,15 +58,14 @@ export function slice(geo, n, c, R, U, skip = 0) {
 /** Join directed pieces into loops, or null if they leave gaps. */
 function chain(segs, R, U) {
   const key = p => Math.round(p[0] * Q) + ',' + Math.round(p[1] * Q) + ',' + Math.round(p[2] * Q), out = new Map(), pt = new Map();
-  let live = 0;
   for (const [p, q] of segs) {
     const a = key(p), b = key(q);
     if (a === b) continue;
     pt.set(a, p); pt.set(b, q);
     // Two solids of one material side by side: the line between them cancels.
     const back = out.get(b), i = back ? back.indexOf(a) : -1;
-    if (i >= 0) { back.splice(i, 1); live--; continue; }
-    const l = out.get(a); l ? l.push(b) : out.set(a, [b]); live++;
+    if (i >= 0) { back.splice(i, 1); continue; }
+    const l = out.get(a); l ? l.push(b) : out.set(a, [b]);
   }
   const flat = p => [p[0] * R[0] + p[1] * R[1] + p[2] * R[2], p[0] * U[0] + p[1] * U[1] + p[2] * U[2]], loops = [];
   for (const [start, list] of out) while (list.length) {
@@ -83,7 +82,7 @@ function chain(segs, R, U) {
         next.forEach((k, i) => { const t = flat(pt.get(k)); let w = Math.atan2(t[1] - o[1], t[0] - o[0]) - base; while (w <= 1e-9) w += 2 * Math.PI; if (w > best) { best = w; pick = i; } });
       }
       const to = next.splice(pick, 1)[0];
-      path.push(at); live--; from = at; at = to;
+      path.push(at); from = at; at = to;
     } while (at !== start);
     let pts = path.map(k => pt.get(k)), f = pts.map(flat);
     if (pts.length < 3) continue;

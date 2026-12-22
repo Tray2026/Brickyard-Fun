@@ -2,7 +2,7 @@
 import * as store from '../io/store.js';
 import { button, fill, h, icon } from './dom.js';
 import { logo } from './frame.js';
-import { askText, confirm, menu, note } from './pop.js';
+import { askText, confirm, menu } from './pop.js';
 
 export function homeScreen(app, ui) {
   const box = document.getElementById('home'), files = h('div');
@@ -17,6 +17,5 @@ export function homeScreen(app, ui) {
       h('button.only', { type: 'button', 'aria-label': 'More for ' + p.name, onclick: e => menu(e.currentTarget, [{ label: 'Open', icon: 'open', run: () => ui.openSaved(p.id) }, { label: 'Make a copy', icon: 'duplicate', run: async () => { const s = await store.load(p.id), { Doc } = await import('../doc.js'), d = Doc.from(s.saved.doc); d.blobs = s.blobs; d.set(d.project.id, { name: p.name + ' copy' }); await store.save(store.newId(), { doc: d, ui: s.saved.ui, meta: s.saved.meta, thumb: p.thumb }); draw(); } }, { label: 'Rename', icon: 'edit', run: async () => { const n = await askText('Rename project', p.name); if (!n) return; const s = await store.load(p.id), { Doc } = await import('../doc.js'), d = Doc.from(s.saved.doc); d.set(d.project.id, { name: n }); await store.save(p.id, { doc: Object.assign(d, { blobs: s.blobs }), ui: s.saved.ui, meta: s.saved.meta }); draw(); } }, '-', { label: 'Delete', icon: 'trash', danger: true, run: async () => { if (await confirm('Delete ' + p.name + '?', 'It is removed from this device and can’t be brought back.', 'Delete', { danger: true })) { await store.remove(p.id); draw(); } } }]) }, icon('more', 20)))))]);
     if (store.storageProblem()) fill(files, h('p.quiet', 'This browser isn’t letting Draftyard keep projects (private browsing does this). Save a copy of your work as a file before you close the page.'));
   };
-  void note;
   return { show() { box.hidden = false; draw(); }, hide() { box.hidden = true; }, draw };
 }

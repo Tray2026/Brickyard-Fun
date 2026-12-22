@@ -155,7 +155,7 @@ function elevationMarks(pen, pane, app) {
 }
 
 function upright(pen, pane, app) {
-  const { doc } = app, { rect, cam } = pane, ext = pane.extents(), units = doc.units;
+  const { doc } = app, { rect } = pane, ext = pane.extents(), units = doc.units;
   if (!pane.hides('level')) for (const l of doc.levels()) if (pane.shows(l)) {
     const x0 = ext[0], x1 = ext[2], a = pen.at([x0, l.z]), b = pen.at([x1, l.z]), c = pen.color(l.id, theme.note), px = clampPx(pen.mm(2.6), 10, 14);
     pen.line([a, b], { color: c, w: 1, dash: [14, 4, 2, 4], id: l.id });
@@ -172,7 +172,6 @@ function upright(pen, pane, app) {
     pen.line([a, b], { color: c, w: 1, dash: [14, 4, 2, 4], id: g.id });
     bubble(pen, [b[0], b[1] - r], r, g.name, c, g.id);
   }
-  void cam;
 }
 
 export function drawDim(pen, e, pane, app) {

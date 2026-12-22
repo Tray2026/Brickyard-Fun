@@ -3,11 +3,14 @@ import { button, h, icon } from './dom.js';
 
 const layer = () => document.getElementById('layer');
 
+/** Esc closes what floats wherever the focus is: a touch screen may have a keyboard too. Returns how to stop listening. */
+const onEsc = shut => { const f = e => { if (e.key !== 'Escape') return; e.preventDefault(); e.stopPropagation(); shut(); }; addEventListener('keydown', f, true); return () => removeEventListener('keydown', f, true); };
+
 /** items: {label, icon, run, key, on, danger, disabled} or '-' or a heading string. */
 export function menu(at, items, { cls = '' } = {}) {
   closeMenus();
   const list = h('div.menu', { role: 'menu', class: cls }), back = h('div.back');
-  const shut = () => { back.remove(); list.remove(); if (menu.shut === shut) menu.shut = null; at.focus?.({ preventScroll: true }); };
+  const shut = () => { quiet(); back.remove(); list.remove(); if (menu.shut === shut) menu.shut = null; at.focus?.({ preventScroll: true }); }, quiet = onEsc(() => shut());
   back.onpointerdown = e => { e.preventDefault(); shut(); };
   for (const i of items) {
     if (!i) continue;
@@ -19,7 +22,7 @@ export function menu(at, items, { cls = '' } = {}) {
   place(list, at);
   list.onkeydown = e => {
     const b = [...list.querySelectorAll('button:not(:disabled)')], k = b.indexOf(document.activeElement);
-    if (e.key === 'Escape') shut(); else if (e.key === 'ArrowDown') b[(k + 1) % b.length]?.focus(); else if (e.key === 'ArrowUp') b[(k + b.length - 1) % b.length]?.focus(); else return;
+    if (e.key === 'ArrowDown') b[(k + 1) % b.length]?.focus(); else if (e.key === 'ArrowUp') b[(k + b.length - 1) % b.length]?.focus(); else return;
     e.preventDefault(); e.stopPropagation();
   };
   if (matchMedia('(hover: hover)').matches) list.querySelector('button')?.focus({ preventScroll: true });
@@ -31,9 +34,8 @@ export const closeMenus = () => { menu.shut?.(); popover.shut?.(); };
 /** Any content in a floating panel by an element. */
 export function popover(at, content, { cls = '', wide } = {}) {
   closeMenus();
-  const back = h('div.back'), el = h('div.pop', { class: cls, role: 'dialog' }, content), shut = () => { back.remove(); el.remove(); if (popover.shut === shut) popover.shut = null; };
+  const back = h('div.back'), el = h('div.pop', { class: cls, role: 'dialog' }, content), shut = () => { quiet(); back.remove(); el.remove(); if (popover.shut === shut) popover.shut = null; }, quiet = onEsc(() => shut());
   back.onpointerdown = e => { e.preventDefault(); shut(); };
-  el.onkeydown = e => { if (e.key === 'Escape') { shut(); e.stopPropagation(); } };
   if (wide) el.style.width = `min(${wide}px, calc(100vw - 24px))`;
   layer().append(back, el);
   place(el, at);

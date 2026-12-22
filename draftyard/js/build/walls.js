@@ -1,6 +1,6 @@
 // A wall's solid: one closed shape per layer, its ends cut to its joins, with
 // openings through it and a top that may follow a roof.
-import { dot, left, mad, sub } from '../geom.js';
+import { dot, left, sub } from '../geom.js';
 import { visible } from '../joins.js';
 import { INNER, OUTER, SEAM } from '../mesh.js';
 

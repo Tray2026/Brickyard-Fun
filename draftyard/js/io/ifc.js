@@ -453,7 +453,7 @@ export async function writeIfc(doc, model, { now = new Date(), tell } = {}) {
   for (const e of doc.of('room')) {
     const r = model.regions.get(e.id), on = storeyOf(e);
     if (!r) { skipped++; continue; }
-    const h = model.roomHeight(e, r), at = place(on.at, [0, 0, doc.z(e.level) - on.z]), ref = S.add('SPACE', idOf(e), null, T(e.number || String(e.id)), T(e.note), null, at, shape(body('SweptSolid', [solid(outline(r.poly, r.holes), h)])), T(e.name), '.ELEMENT.', '.INTERNAL.', null);
+    const h = model.roomHeight(e), at = place(on.at, [0, 0, doc.z(e.level) - on.z]), ref = S.add('SPACE', idOf(e), null, T(e.number || String(e.id)), T(e.note), null, at, shape(body('SweptSolid', [solid(outline(r.poly, r.holes), h)])), T(e.name), '.ELEMENT.', '.INTERNAL.', null);
     on.rooms ? on.rooms.push(ref) : on.holds.push(ref);
     props(ref, key(e), 'Pset_SpaceCommon', [['Reference', M.id(e.name)], ['IsExternal', M.is(false)]], e);
     sizes(ref, key(e), 'Qto_SpaceBaseQuantities', [['Height', 'LENGTH', h], ['NetPerimeter', 'LENGTH', r.perimeter], ['NetFloorArea', 'AREA', r.area], ['NetVolume', 'VOLUME', r.area * h]]);

@@ -33,9 +33,8 @@ export function resolve(ref, app, pane) {
 }
 /** Where a grid crosses a section or elevation's page, if it runs away from us. */
 export function gridX(g, pane) {
-  const { R, F, O } = pane.cam, d = unit(sub(g.b, g.a));
+  const { R, O } = pane.cam, d = unit(sub(g.b, g.a));
   if (Math.abs(d[0] * R[0] + d[1] * R[1]) > 0.05) return null;
-  void F;
   return (g.a[0] - O[0]) * R[0] + (g.a[1] - O[1]) * R[1];
 }
 

@@ -174,7 +174,7 @@ export class UI {
   copyToLevels() { P.copyToLevels(this.app); }
   picture() { P.picture(this.app, give); }
   settings() { P.settings(this.app, v => this.theme(v)); }
-  help() { P.help(this.app); }
+  help() { P.help(); }
 
   // ---- Views ----
 
@@ -223,7 +223,7 @@ export class UI {
     if (ids.length) for (const id of ids) { const g = model.geo.get(id).box; for (let k = 0; k < 3; k++) { b[k] = Math.min(b[k], g[k]); b[k + 3] = Math.max(b[k + 3], g[k + 3]); } } else if (model.box) b.splice(0, 6, ...model.box); else return;
     app.edit('Section box', () => doc.set(v.id, { box: b.map((x, i) => i < 3 ? x - m : x + m) }));
     if (ids.length) { app.active.fit(b); app.select([]); }
-    note(app.prefs.boxed ? 'Section box on' : 'Drag the round handles to cut into the model'); app.setPref('boxed', true);
+    note(app.prefs.boxed ? 'Section box on' : 'Drag the arrows to cut into the model'); app.setPref('boxed', true);
   }
   roofForm(els, form) {
     const { app } = this;

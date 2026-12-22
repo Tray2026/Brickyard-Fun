@@ -385,7 +385,7 @@ export class Model {
       case 'wall': { f.length = dist(e.a, e.b); f.volume = this.volume(e.id); f.width = e.thick || this.thickness(t); f.area = t.kind === 'curtain' ? f.length * (this.topOf(e) - this.z(e)) : f.volume / f.width; break; }
       case 'floor': case 'ceiling': { const holes = [...(e.holes || []), ...(e.cat === 'floor' ? this.wells(e) : [])]; f.area = Math.abs(area(e.poly)) - holes.reduce((s, h) => s + Math.abs(area(h)), 0); f.perimeter = perimeter(e.poly); f.width = this.thickness(t); f.volume = e.mesh ? this.volume(e.id) : f.area * f.width; break; }
       case 'roof': { if (!e.poly) { f.volume = this.volume(e.id); break; } const s = this.roofOf(e); f.area = Math.abs(area(s.eaves)) * (s.strips ? Math.sqrt(1 + s.slope ** 2) : 1); f.volume = Math.abs(area(s.eaves)) * s.up; f.width = this.thickness(t); break; }
-      case 'room': { const r = this.regions.get(e.id); if (r) { f.area = r.area; f.perimeter = r.perimeter; f.volume = r.area * this.roomHeight(e, r); } break; }
+      case 'room': { const r = this.regions.get(e.id); if (r) { f.area = r.area; f.perimeter = r.perimeter; f.volume = r.area * this.roomHeight(e); } break; }
       case 'beam': if (!e.a) break; f.length = Math.hypot(dist(e.a, e.b), (e.zb || 0) - (e.za || 0)); f.volume = this.volume(e.id); break;
       case 'column': f.length = this.topOf(e) - this.z(e); f.volume = this.volume(e.id); break;
       case 'stair': { if (!e.at) break; const s = this.stairOf(e); f.risers = s.n; f.riser = s.r; f.going = s.g; break; }
@@ -394,11 +394,10 @@ export class Model {
     }
     return f;
   }
-  roomHeight(e, r) {
+  roomHeight(e) {
     if (e.h) return e.h;
     const z = this.doc.z(e.level), c = this.doc.of('ceiling').find(c => c.level === e.level && c.poly && inside(e.at, c.poly));
     if (c) return this.z(c) - z;
-    void r;
     const up = this.doc.levels().find(l => l.z > z + 1.5);
     return up ? up.z - z : 3;
   }
