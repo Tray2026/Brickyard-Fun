@@ -58,7 +58,12 @@ export class Pane {
     cam.w = this.rect.w; cam.h = this.rect.h;
     this.cam = cam;
   }
-  resize(r) { const same = this.rect.w === r.w && this.rect.h === r.h; this.rect = r; this.cam.w = r.w; this.cam.h = r.h; if (!same) this.app.invalidate(); if (this.toFit && r.w > 40) this.fit(); }
+  resize(r) {
+    const same = this.rect.w === r.w && this.rect.h === r.h, was = this.flat ? null : this.cam.save();
+    this.rect = r; this.cam.w = r.w; this.cam.h = r.h;
+    if (!same) { if (was) this.cam.load(was); this.app.invalidate(); }
+    if (this.toFit && r.w > 40) this.fit();
+  }
 
   /** The part of the model this view is about, in page coordinates. */
   extents(all) {

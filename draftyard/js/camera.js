@@ -105,8 +105,10 @@ export class OrbitCam {
     const a = 1 / tx, b = 1 / ty, c = (f + n) / (f - n), d = -2 * f * n / (f - n);
     return new Float32Array([R[0] * a, U[0] * b, F[0] * c, F[0], R[1] * a, U[1] * b, F[1] * c, F[1], R[2] * a, U[2] * b, F[2] * c, F[2], e[0] * a, e[1] * b, e[2] * c + d, e[2]]);
   }
-  save() { return { t: this.t.slice(), yaw: this.yaw, pitch: this.pitch, dist: this.dist, ortho: this.ortho }; }
-  load(s) { if (s) { Object.assign(this, { t: s.t.slice(), yaw: s.yaw, pitch: s.pitch, dist: s.dist, ortho: !!s.ortho }); this.aim(); } }
+  /** How much further back it stands in an upright window, so that the sides aren't lost. */
+  get back() { return 1 / Math.max(0.2, Math.min(1, this.w / this.h / 1.25 || 1)); }
+  save() { return { t: this.t.slice(), yaw: this.yaw, pitch: this.pitch, dist: this.dist / this.back, ortho: this.ortho }; }
+  load(s) { if (s) { Object.assign(this, { t: s.t.slice(), yaw: s.yaw, pitch: s.pitch, dist: s.dist * this.back, ortho: !!s.ortho }); this.aim(); } }
 }
 
 /** Where a ray meets the plane n·p = c, or null. */

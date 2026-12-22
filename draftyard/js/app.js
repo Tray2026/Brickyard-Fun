@@ -322,7 +322,7 @@ export class App {
     const pane = new Pane(this, viewId);
     try {
       if (style) pane.override = style;
-      pane.rect = { x: 0, y: 0, w, h }; pane.cam.w = w; pane.cam.h = h;
+      pane.resize({ x: 0, y: 0, w, h });
       if (cam) pane.cam.load(cam); else pane.fit(box);
       this.gl.resize(w, h, dpr); this.gl.sync();
       pane.recut(); pane.refresh(); pane.pushCuts(); pane.draw();
