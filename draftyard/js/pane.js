@@ -15,7 +15,7 @@ const ORDER = { floor: 2, stair: 2, roof: 4, column: 5, beam: 5, door: 6, window
 
 export class Pane {
   constructor(app, viewId) { this.app = app; this.state = { rev: 0 }; this.cuts = new Map(); this.rect = { x: 0, y: 0, w: 100, h: 100 }; this.show(viewId); }
-  get view() { return this.app.doc.get(this.viewId) || this.lastView; }
+  get view() { const v = this.app.doc.get(this.viewId) || this.lastView; return this.override ? { ...v, ...this.override } : v; }
   get kind() { return this.view.kind; }
   get flat() { return this.cam.flat; }
   get level() { const v = this.view; return v.level && this.app.doc.has(v.level) ? v.level : this.app.workLevel(); }
@@ -101,7 +101,7 @@ export class Pane {
       if (off(c) || hidden.has(id)) { if (!reveal) return 1; f |= 16; }
       if (temp && (temp.only ? !temp.only.has(id) && !(e.host && temp.only.has(e.host)) : temp.hide.has(id))) return 1;
       if (g.room && !v.fill && !sel.has(id) && hover !== id) return 1;
-      if (sel.has(id)) f |= 2; else if (hover === id) f |= 4;
+      if (sel.has(id)) f |= 2; else if (hover === id || app.ghost?.has(id)) f |= 4;
       if (temp?.fade && !temp.fade.has(id)) f |= 8;
       const tone = tones?.get(id);
       if (this.flat) {
@@ -188,6 +188,38 @@ export class Pane {
     // Doors and windows before the walls they sit in; then whatever is nearest.
     return hits.map(h => ({ ...h, e: doc.get(h.id) })).filter(h => h.e).sort((a, b) => (a.d + (HOSTED.has(a.e.cat) ? -3 : a.e.cat === 'room' ? 6 : 0)) - (b.d + (HOSTED.has(b.e.cat) ? -3 : b.e.cat === 'room' ? 6 : 0)));
   }
+  /** The point on the model under a pixel, or on the working level if there is none. */
+  hitPoint(sx, sy) {
+    const m = this.memo;
+    if (m && Math.hypot(m.x - sx, m.y - sy) < 6 && performance.now() - m.t < 400) { m.t = performance.now(); return m.p; }
+    const ray = this.cam.ray(sx, sy), hit = this.pick(sx, sy, 2)[0];
+    let p = null;
+    if (hit) { const g = this.app.model.geo.get(hit.id), t = g && rayGeo(ray, g); if (t < Infinity) p = V3.mad(ray.o, ray.d, t); }
+    if (!p && !this.flat) p = this.pointAt(sx, sy);
+    this.memo = { x: sx, y: sy, p, t: performance.now(), id: hit?.id };
+    return p;
+  }
   close() { this.app.gl.freeState(this.state); }
 }
 const REVEAL = [208, 63, 122];
+
+/** How far along a ray it meets an element's surface. */
+export function rayGeo({ o, d }, geo) {
+  let best = Infinity;
+  for (const g of geo.parts) for (const idx of [g.idx, g.glass]) {
+    const { pos } = g;
+    for (let i = 0; i < idx.length; i += 3) {
+      const a = idx[i] * 3, b = idx[i + 1] * 3, c = idx[i + 2] * 3;
+      const e1x = pos[b] - pos[a], e1y = pos[b + 1] - pos[a + 1], e1z = pos[b + 2] - pos[a + 2], e2x = pos[c] - pos[a], e2y = pos[c + 1] - pos[a + 1], e2z = pos[c + 2] - pos[a + 2];
+      const px = d[1] * e2z - d[2] * e2y, py = d[2] * e2x - d[0] * e2z, pz = d[0] * e2y - d[1] * e2x, det = e1x * px + e1y * py + e1z * pz;
+      if (Math.abs(det) < 1e-12) continue;
+      const k = 1 / det, tx = o[0] - pos[a], ty = o[1] - pos[a + 1], tz = o[2] - pos[a + 2], u = (tx * px + ty * py + tz * pz) * k;
+      if (u < -1e-6 || u > 1 + 1e-6) continue;
+      const qx = ty * e1z - tz * e1y, qy = tz * e1x - tx * e1z, qz = tx * e1y - ty * e1x, v = (d[0] * qx + d[1] * qy + d[2] * qz) * k;
+      if (v < -1e-6 || u + v > 1 + 1e-6) continue;
+      const t = (e2x * qx + e2y * qy + e2z * qz) * k;
+      if (t > 1e-4 && t < best) best = t;
+    }
+  }
+  return best;
+}

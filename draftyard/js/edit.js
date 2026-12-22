@@ -195,3 +195,79 @@ export function centreOf(app, ids) {
   return b[0] === Infinity ? null : [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
 }
 export { bounds, left, nearest };
+
+/** Drag one end of a wall. Walls sharing that corner come too, unless `alone`. */
+export function dragEnd(app, id, k, p, alone) {
+  const { doc, model } = app, w = doc.get(id), o = w[k], z = [model.z(w), model.topOf(w)], moved = [id];
+  const shares = n => n.id !== id && n.a && Math.min(z[1], model.topOf(n)) - Math.max(z[0], model.z(n)) > 0.05;
+  const ends = alone ? [] : doc.of('wall').filter(shares).flatMap(n => ['a', 'b'].filter(j => near(n[j], o)).map(j => [n.id, j]));
+  const tees = [];
+  for (const m of [id, ...ends.map(e => e[0])]) for (const [n, f] of model.feet) for (const j of ['a', 'b']) if (f[j] === 'tee' && f[j === 'a' ? 'onA' : 'onB'] === m && n !== m) tees.push([n, j, m]);
+  setEnd(app, id, k, p);
+  for (const [n, j] of ends) { setEnd(app, n, j, p); moved.push(n); }
+  for (const [n, j, m] of tees) {
+    const t = doc.get(n), h = doc.get(m), x = lineX(t.a, sub(t.b, t.a), h.a, sub(h.b, h.a));
+    if (x && x.s > -0.02 && x.s < 1.02) setEnd(app, n, j, x.p);
+  }
+  return moved;
+}
+
+/** Shift side i of a ring by k outwards, its neighbours keeping their directions. */
+export function pushSide(ring, i, k) {
+  const n = ring.length, h = (i + n - 1) % n, j = (i + 1) % n, m = (i + 2) % n, d = unit(sub(ring[j], ring[i])), o = mad(ring[i], left(d), -k), out = ring.slice();
+  for (const [at, from] of [[i, h], [j, m]]) {
+    const e = sub(ring[at], ring[from]), x = Math.abs(cross(unit(e), d)) > 0.05 ? lineX(ring[from], e, o, d) : null;
+    out[at] = x ? x.p : mad(ring[at], left(d), -k);
+  }
+  return out;
+}
+
+/** The clear stretches of a wall, as [from, to] along it, leaving out `not`. */
+export function freeSpans(app, w, not) {
+  const { doc, model } = app, f = model.feet.get(w.id), L = dist(w.a, w.b), d = unit(sub(w.b, w.a)), S = p => dot(sub(p, w.a), d);
+  let at = f ? Math.max(0, Math.min(L, Math.max(S(f.La), S(f.Ra)))) : 0;
+  const end = f ? Math.max(0, Math.min(L, Math.min(S(f.Lb), S(f.Rb)))) : L, out = [];
+  const taken = (model.hosted.get(w.id) || []).filter(h => h.id !== not && !app.ghost?.has(h.id)).map(h => { const k = (h.w || doc.typeOf(h).w) / 2; return [h.d - k, h.d + k]; }).sort((a, b) => a[0] - b[0]);
+  for (const [a, b] of taken) { if (a > at + 1e-6) out.push([at, a]); at = Math.max(at, b); }
+  if (end > at + 1e-6) out.push([at, end]);
+  return out;
+}
+/** Where partitions run into a wall, as [from, to] along it. */
+export function teesOn(app, w) {
+  const d = unit(sub(w.b, w.a)), S = p => dot(sub(p, w.a), d), out = [];
+  for (const f of app.model.feet.values()) for (const [k, L, R] of [['a', 'La', 'Ra'], ['b', 'Lb', 'Rb']]) if (f[k] === 'tee' && f[k === 'a' ? 'onA' : 'onB'] === w.id) { const p = S(f[L]), q = S(f[R]); out.push([Math.min(p, q), Math.max(p, q)]); }
+  return out;
+}
+
+/** The plan outline of something placed by its middle: {c, r, w, d}. */
+export function footprint(app, e) {
+  const { doc, model } = app, t = doc.typeOf(e);
+  if (e.cat === 'stair') { if (e.mesh) return null; const { ring } = model.stairOf(e), [a, b, c] = ring; return { c: [(a[0] + c[0]) / 2, (a[1] + c[1]) / 2], r: Math.atan2(b[1] - a[1], b[0] - a[0]), w: dist(a, b), d: dist(b, c) }; }
+  if (!e.at || !t.w) return null;
+  return { c: e.at, r: e.rot || 0, w: t.w, d: t.d || t.w };
+}
+
+/** Set something's back against the nearest wall face, and its sides against what is there. */
+export function hug(app, p, size, level, reach, { not, tol = 0.12 } = {}) {
+  const { doc, model } = app;
+  let best = null, far = reach + size.d / 2;
+  for (const w of model.wallsAt(level)) {
+    const d = unit(sub(w.b, w.a)), n = left(d), h = dot(sub(p, w.a), n), s = dot(sub(p, w.a), d), L = dist(w.a, w.b), gap = h > 0 ? h - w.l : -h - w.r;
+    if (s < 0 || s > L || gap < -Math.max(w.l + w.r, 0.05) || gap > far) continue;
+    far = gap; best = { w, d, n: h > 0 ? n : [-n[0], -n[1]], face: h > 0 ? w.l : w.r, s, L };
+  }
+  if (!best) return null;
+  const { w, d, n, face, L } = best, rot = Math.atan2(-n[1], -n[0]) - Math.PI / 2, edges = [], f = model.feet.get(w.id), S = q => dot(sub(q, w.a), d);
+  if (f) edges.push(...(dot(n, left(d)) > 0 ? [S(f.La), S(f.Lb)] : [S(f.Ra), S(f.Rb)]));
+  for (const [a, b] of teesOn(app, w)) edges.push(a, b);
+  for (const e of doc.of('component')) if (e.level === level && e.id !== not && !app.ghost?.has(e.id)) {
+    const b = footprint(app, e);
+    if (!b || Math.abs(dot(sub(b.c, w.a), n) - face) > size.d + b.d) continue;
+    const k = Math.abs(Math.cos(b.r - Math.atan2(d[1], d[0]))) * b.w / 2 + Math.abs(Math.sin(b.r - Math.atan2(d[1], d[0]))) * b.d / 2, m = S(b.c);
+    edges.push(m - k, m + k);
+  }
+  let { s } = best, off = tol;
+  for (const e of edges) for (const k of [-size.w / 2, size.w / 2]) if (Math.abs(best.s + k - e) < off) { off = Math.abs(best.s + k - e); s = e - k; }
+  s = Math.max(Math.min(size.w / 2, L / 2), Math.min(L - Math.min(size.w / 2, L / 2), s));
+  return { at: mad(mad(w.a, d, s), n, face + size.d / 2), rot };
+}

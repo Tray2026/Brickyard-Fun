@@ -41,13 +41,14 @@ export class Snap {
    * from: where the line being drawn starts. skip: ids to ignore. Returns
    * {p, kind, id, guides: [[p, q]...]} with p always filled in.
    */
-  find(pane, sx, sy, { from = null, skip, touch, free, dirs = [] } = {}) {
-    const { app } = this, raw = pane.pointAt(sx, sy);
+  find(pane, sx, sy, { from = null, skip, touch, free, dirs = [], level = pane.level } = {}) {
+    const { app } = this, raw = pane.pointAt(sx, sy, app.doc.z(level));
+    skip = skip || app.ghost;
     if (!raw) return null;
     if (!pane.isPlan && pane.flat) return this.upright(pane, sx, sy, { from });
     const c = [raw[0], raw[1]], ppm = pane.flat ? pane.cam.ppm : pane.cam.pxPerM(raw), tol = (touch ? 20 : 11) / ppm, out = { p: c, kind: null, guides: [] };
     if (free || !app.prefs.snap) { if (from) out.p = this.round(from, c, ppm); return out; }
-    const ix = this.index(pane.level), box = [c[0] - tol, c[1] - tol, c[0] + tol, c[1] + tol], use = o => !skip || !skip.has(o.id);
+    const ix = this.index(level), box = [c[0] - tol, c[1] - tol, c[0] + tol, c[1] + tol], use = o => !skip || !skip.has(o.id);
 
     let best = null, score = Infinity;
     for (const q of ix.gp.near(box)) if (use(q)) { const d = dist(q.p, c); if (d < tol) { const s = d * ppm - BONUS[q.kind]; if (s < score) { score = s; best = q; } } }
