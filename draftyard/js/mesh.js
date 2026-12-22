@@ -2,7 +2,9 @@
 // say how each part behaves in a cut. Outward faces turn counter-clockwise.
 import { area, cross, sub, triangulate, unit } from './geom.js';
 
-export const NOPLAN = 1, PLANONLY = 2, FILL = 4; // per vertex and per line
+// Per vertex and per line. A face's finish sits in the four bits between FILL and
+// SHEET, which marks faces with no solid behind them.
+export const NOPLAN = 1, PLANONLY = 2, FILL = 4, SHEET = 128, finishOf = fl => fl >> 3 & 15;
 export const OUTER = 0, INNER = 1, SEAM = 2; // per triangle: thick, thin or no line where cut
 
 export function rgba(hex, alpha = 1) {
@@ -123,6 +125,7 @@ export function volumeOf(geo) {
   let v = 0;
   const p = geo.pos;
   for (const idx of [geo.idx, geo.glass || []]) for (let i = 0; i < idx.length; i += 3) {
+    if ((typeof geo.fl === 'number' ? geo.fl : geo.fl[idx[i]]) & PLANONLY) continue;
     const a = idx[i] * 3, b = idx[i + 1] * 3, c = idx[i + 2] * 3;
     v += p[a] * (p[b + 1] * p[c + 2] - p[b + 2] * p[c + 1]) - p[a + 1] * (p[b] * p[c + 2] - p[b + 2] * p[c]) + p[a + 2] * (p[b] * p[c + 1] - p[b + 1] * p[c]);
   }

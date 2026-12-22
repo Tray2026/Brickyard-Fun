@@ -91,7 +91,7 @@ function plan(pen, pane, app) {
     if (px < 6.5) continue;
     for (const e of doc.of(cat)) {
       if (!e.mark || v.hidden?.includes(e.id)) continue;
-      const pl = model.place(e);
+      const pl = model.place(e) || (e.at && { at: e.at, turn: e.rot || 0, T: 0.1, wall: e }); // one with no wall stands by itself
       if (!pl || pl.wall.level !== lv) continue;
       const n = left([Math.cos(pl.turn), Math.sin(pl.turn)]), out = cat === 'window' ? 1 : e.flipY ? 1 : -1, q = pen.at(mad(pl.at, n, out * (pl.T / 2))), dir = [n[0] * out, -n[1] * out];
       const c = pen.color(e.id, theme.faint), r = px * 1.25, at = mad(q, dir, r + 4);

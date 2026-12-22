@@ -24,6 +24,10 @@ export function thumb(app, type, w = 56, h = 56) {
 function paintType(app, t, cv, dpr) {
   const c = cv.getContext('2d'), P = app.model.P;
   if (t.layers) { layersPicture(app, t, c, cv.width, cv.height, dpr); return; }
+  if (t.proto) {
+    const g = app.model.protoOf(t), box = g?.box, flat = t.of === 'door' || t.of === 'window';
+    if (g) { raster(together(g.parts), c, cv.width, cv.height, flat ? -0.35 : box[5] - box[2] < 0.12 ? 0.5 : -0.6, flat ? 0.16 : 0.42); return; }
+  }
   const M = new Mesh(); M.at(0, 0, 0, 0);
   let yaw = -0.62, pitch = 0.36;
   switch (t.of) {
@@ -38,6 +42,19 @@ function paintType(app, t, cv, dpr) {
     default: return;
   }
   raster(M.done(), c, cv.width, cv.height, yaw, pitch);
+}
+
+/** A shape's parts as one mesh, which is what raster takes. */
+function together(parts) {
+  const n = k => parts.reduce((s, p) => s + p[k].length, 0), g = { pos: new Float32Array(n('pos')), col: new Uint32Array(n('pos') / 3), fl: 0, idx: new Uint32Array(n('idx')), glass: new Uint32Array(n('glass')), edge: new Float32Array(n('edge')), ef: 0 };
+  let v = 0, i = 0, q = 0, e = 0;
+  for (const p of parts) {
+    g.pos.set(p.pos, v * 3); g.col.fill(p.col, v, v + p.pos.length / 3); g.edge.set(p.edge, e); e += p.edge.length;
+    for (const k of p.idx) g.idx[i++] = k + v;
+    for (const k of p.glass) g.glass[q++] = k + v;
+    v += p.pos.length / 3;
+  }
+  return g;
 }
 
 /** Draw one mesh with a depth buffer. */

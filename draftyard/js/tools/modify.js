@@ -1,4 +1,5 @@
 // Tools that change what is already there.
+import { typeTitle } from '../catalog.js';
 import * as E from '../edit.js';
 import { angle, dist, dot, left, lineX, mad, mid, nearest, rotAbout, sub, unit } from '../geom.js';
 import { lineNear, linesIn, parallel } from '../lines.js';
@@ -242,12 +243,12 @@ export class ArrayTool extends ActTool {
 export class MatchTool extends Tool {
   constructor(app, o) { super(app, { name: 'match', label: 'Match type', where: ANY, ...o }); }
   start() { const l = this.app.picked; if (l.length === 1 && l[0].type) this.one = l[0]; }
-  prompt() { return this.one ? `Tap others to make them “${this.doc.typeOf(this.one).name}”` : 'Tap the one whose type you want'; }
+  prompt() { return this.one ? `Tap others to make them “${typeTitle(this.doc.typeOf(this.one))}”` : 'Tap the one whose type you want'; }
   options() { return this.one ? [{ kind: 'button', label: 'Start again', icon: 'close', run: () => this.cancel() }] : []; }
   at(e) { return this.app.pointer.under(e).map(id => this.doc.get(id)).find(x => x.type && (!this.one || (x.cat === this.one.cat && x.id !== this.one.id))); }
   move(e) { this.app.setHover(this.at(e)?.id ?? null); }
   down(e) { this.move(e); }
-  up(e) { const x = this.at(e); if (!x) return; if (!this.one) this.one = x; else this.app.edit('Match type', () => this.doc.set(x.id, { type: this.one.type, mesh: undefined, w: undefined, h: x.cat === 'door' || x.cat === 'window' ? undefined : x.h })); this.changed(); }
+  up(e) { const x = this.at(e); if (!x) return; if (!this.one) this.one = x; else this.app.edit('Match type', () => this.doc.set(x.id, { type: this.one.type, mesh: undefined, w: undefined, size: undefined, h: x.cat === 'door' || x.cat === 'window' ? undefined : x.h })); this.changed(); }
   cancel() { if (!this.one) return false; this.one = null; this.changed(); return true; }
 }
 
@@ -298,6 +299,5 @@ export function pasteAt(app, v, level) {
   }
   const top = [...map].filter(([id]) => !els.find(e => e.id === id).host).map(([, n]) => n);
   E.move(app, top, v, { join: false });
-  if (dz) for (const id of map.values()) { const e = doc.get(id); if (e.mesh) doc.set(id, { mesh: { ...e.mesh, t: [e.mesh.t?.[0] || 0, e.mesh.t?.[1] || 0, (e.mesh.t?.[2] || 0) + dz] } }); }
   return top;
 }

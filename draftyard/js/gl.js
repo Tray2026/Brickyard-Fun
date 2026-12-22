@@ -16,7 +16,7 @@ uniform mat4 uVP; uniform vec3 uO;${STATE}
 out vec3 vP; flat out vec4 vC; flat out uint vF; flat out uint vH; flat out uint vId; uniform bool uCapV;
 void main(){
   uvec4 st=stateOf(aSlot); uint fl=aSlot>>24;
-  vP=aPos-uO; vC=aCol; vF=st.r; vH=fl>>3; vId=(aSlot&0xFFFFFFu)+1u;
+  vP=aPos-uO; vC=aCol; vF=st.r|((fl&128u)<<1); vH=(fl>>3)&15u; vId=(aSlot&0xFFFFFFu)+1u;
   if((st.r&144u)==16u) vC.rgb=vec3(st.gba)/255.;
   if((st.r&1u)!=0u||(!uCapV&&(fl&7u&uSkip)!=0u)){ gl_Position=vec4(2.,2.,2.,1.); return; }
   gl_Position=uVP*vec4(aPos,1.);
@@ -66,7 +66,7 @@ void main(){
   if(uBoxed&&(any(lessThan(vP,uB0))||any(greaterThan(vP,uB1)))) discard;
   float d=dot(vP,uF);
   vec3 c=vC.rgb; float a=vC.a;
-  if(uCap||(back&&(vF&128u)==0u&&(uCut||uBoxed))){
+  if(uCap||(back&&(vF&384u)==0u&&(uCut||uBoxed))){ // 256: a sheet, with no inside to fill
     vec3 f=uPoche>0.?mix(uPaper,uInk,uPoche):mix(uPaper,c,.5);
     if(uPoche<=0.&&uHatch>0.&&vH>0u){ float px=uHatch*uPxM; float k=clamp((px-3.)/3.,0.,1.)*.55; f=mix(f,uInk,k*hatch(vH,vec2(dot(vP,uR),dot(vP,uU))/uHatch)); }
     if((vF&8u)!=0u) f=mix(f,uPaper,.6);
@@ -99,7 +99,7 @@ uniform bool uCut,uMirror,uBoxed,uCap; uniform vec3 uF,uB0,uB1; uniform float uF
 void main(){
   bool back=gl_FrontFacing==uMirror;
   if(uBoxed&&(any(lessThan(vP,uB0))||any(greaterThan(vP,uB1)))) discard;
-  if(uCut&&!back&&dot(vP,uF)>uFar) discard;
+  if(uCut&&(!back||(vF&256u)!=0u)&&dot(vP,uF)>uFar) discard;
   uint k=(vF&64u)!=0u&&!uCap&&!(back&&uCut)?0u:vId;
   o=vec4(float(k&255u),float((k>>8)&255u),float((k>>16)&255u),255.)/255.;
 }`;

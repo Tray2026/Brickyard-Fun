@@ -1,11 +1,11 @@
 // Schedules: live tables of what is in the project. Tap a row to select what
 // it lists; names, numbers and marks can be changed right in the table.
-import { CATEGORIES, categoryOf } from '../catalog.js';
+import { CATEGORIES, categoryOf, typeTitle } from '../catalog.js';
 import * as U from '../units.js';
 import { button, fill, h, icon, plural } from './dom.js';
 import { menu } from './pop.js';
 
-const type = (e, c) => c.doc.typeOf(e).name || e.typ || '', lvl = (e, c) => c.doc.get(e.level || c.doc.get(e.host)?.level)?.name || '';
+const type = (e, c) => typeTitle(c.doc.typeOf(e)), lvl = (e, c) => c.doc.get(e.level || c.doc.get(e.host)?.level)?.name || '';
 const f = k => (e, c) => c.facts(e)[k], sz = k => (e, c) => e[k] || c.doc.typeOf(e)[k];
 const COL = {
   number: { name: 'Number', get: e => e.number || '', edit: 'number' }, name: { name: 'Name', get: e => e.name || '', edit: 'name' }, mark: { name: 'Mark', get: e => e.mark || '', edit: 'mark' }, comments: { name: 'Comments', get: e => e.note || '', edit: 'note' },

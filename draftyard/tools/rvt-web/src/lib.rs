@@ -6,6 +6,7 @@
 
 pub mod data;
 pub mod mesh;
+pub mod outward;
 
 use rvt::RevitFile;
 use rvt::control::WalkerControl;
@@ -146,6 +147,10 @@ impl RvtFile {
     }
     pub fn parts(&self) -> js_sys::Uint32Array {
         js_sys::Uint32Array::from(self.mesh.parts.as_slice())
+    }
+    /// What the materials column of `parts` counts through: `[name, read]` each.
+    pub fn materials(&self) -> String {
+        json!(self.mesh.materials).to_string()
     }
 }
 

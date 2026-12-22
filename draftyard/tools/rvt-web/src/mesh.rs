@@ -1,28 +1,29 @@
 //! Element bodies as world-space triangles with their door and window
 //! openings cut, plus the feature edges a drawing shows.
 
+use crate::outward::outward;
 use rvt::ifc::IfcModel;
 use rvt::ifc::entities::IfcEntity;
 use rvt::ifc::gltf::build_gltf;
 use std::collections::{BTreeMap, HashMap};
 
 const FT: f64 = 0.3048;
-type V3 = [f64; 3];
+pub(crate) type V3 = [f64; 3];
 
-fn sub(a: V3, b: V3) -> V3 {
+pub(crate) fn sub(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-fn dot(a: V3, b: V3) -> f64 {
+pub(crate) fn dot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-fn cross(a: V3, b: V3) -> V3 {
+pub(crate) fn cross(a: V3, b: V3) -> V3 {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
     ]
 }
-fn unit(a: V3) -> Option<V3> {
+pub(crate) fn unit(a: V3) -> Option<V3> {
     let l = dot(a, a).sqrt();
     (l > 1e-12).then(|| [a[0] / l, a[1] / l, a[2] / l])
 }
@@ -34,20 +35,43 @@ pub struct Tri {
     pub t: Vec<[u32; 3]>,
 }
 
-/// Merges points that agree to about 0.03 mm.
+/// Merges points that agree to about 0.03 mm. They are looked up by the small
+/// cube they fall in, and one near a cube's side is looked for next door too.
 #[derive(Default)]
-struct Weld {
+pub struct Weld {
     map: HashMap<[i64; 3], u32>,
     out: Tri,
 }
 
 impl Weld {
-    fn point(&mut self, p: V3) -> u32 {
-        let key = p.map(|c| (c * 10_000.0).round() as i64);
-        *self.map.entry(key).or_insert_with(|| {
-            self.out.v.push(p);
-            (self.out.v.len() - 1) as u32
-        })
+    pub fn point(&mut self, p: V3) -> u32 {
+        const CUBE: f64 = 10_000.0;
+        const NEAR: f64 = 0.15;
+        let key = p.map(|c| (c * CUBE).round() as i64);
+        if let Some(&i) = self.map.get(&key) {
+            return i;
+        }
+        let lo = p.map(|c| (c * CUBE - NEAR).round() as i64);
+        let hi = p.map(|c| (c * CUBE + NEAR).round() as i64);
+        if lo != hi {
+            for x in lo[0]..=hi[0] {
+                for y in lo[1]..=hi[1] {
+                    for z in lo[2]..=hi[2] {
+                        let Some(&i) = self.map.get(&[x, y, z]) else {
+                            continue;
+                        };
+                        let d = sub(self.out.v[i as usize], p);
+                        if d.iter().all(|c| c.abs() * CUBE < NEAR) {
+                            return i;
+                        }
+                    }
+                }
+            }
+        }
+        self.out.v.push(p);
+        let i = (self.out.v.len() - 1) as u32;
+        self.map.insert(key, i);
+        i
     }
     fn tri(&mut self, a: V3, b: V3, c: V3) {
         let t = [self.point(a), self.point(b), self.point(c)];
@@ -631,7 +655,7 @@ fn convex_pieces(poly: &[[f64; 2]]) -> Vec<Vec<[f64; 2]>> {
 }
 
 /// Columns of [`Meshes::parts`].
-pub const PART: usize = 8;
+pub const PART: usize = 10;
 
 /// Everything the app draws, in metres with +Z up.
 #[derive(Debug, Default)]
@@ -644,8 +668,11 @@ pub struct Meshes {
     /// Line ends, two points to a line.
     pub edges: Vec<f32>,
     /// Per part: entity, first vertex, vertices, first index, indices, RGBA,
-    /// first line end, line ends.
+    /// first line end, line ends, which of `materials` it is made of, and 1
+    /// if the element's faces leave gaps, as a sheet's do.
     pub parts: Vec<u32>,
+    /// Name, and whether its colour was read from the file.
+    pub materials: Vec<(String, bool)>,
 }
 
 /// glTF colours are linear; the app stores screen colours.
@@ -686,6 +713,14 @@ pub fn build(model: &IfcModel, step: &mut dyn FnMut(usize, usize)) -> Meshes {
         }
     }
     let f32_at = |at: usize| f32::from_le_bytes([bin[at], bin[at + 1], bin[at + 2], bin[at + 3]]);
+    out.materials = doc
+        .materials
+        .iter()
+        .map(|m| {
+            let read = m.extras.as_ref().is_some_and(|e| e.colour_source == "file");
+            (m.name.clone().unwrap_or_default(), read)
+        })
+        .collect();
     let total = doc.nodes.len();
     for (count, node) in doc.nodes.iter().enumerate() {
         if count % 256 == 0 {
@@ -701,7 +736,12 @@ pub fn build(model: &IfcModel, step: &mut dyn FnMut(usize, usize)) -> Meshes {
             continue;
         };
         let origin = location_feet.unwrap_or([0.0; 3]);
-        for prim in &doc.meshes[mesh].primitives {
+        // All its pieces share one set of points until they are the right way
+        // out: a door's glass and leaf may only close together.
+        let prims = &doc.meshes[mesh].primitives;
+        let mut weld = Weld::default();
+        let mut tris: Vec<(usize, [u32; 3])> = Vec::new();
+        for (piece, prim) in prims.iter().enumerate() {
             let (Some(&pa), Some(ia)) = (prim.attributes.get("POSITION"), prim.indices) else {
                 continue;
             };
@@ -738,14 +778,27 @@ pub fn build(model: &IfcModel, step: &mut dyn FnMut(usize, usize)) -> Meshes {
                     ]) as usize,
                 }
             };
-            let mut weld = Weld::default();
             for t in 0..ia.count / 3 {
                 let (a, b, c) = (index(t * 3), index(t * 3 + 1), index(t * 3 + 2));
                 if a < points.len() && b < points.len() && c < points.len() {
                     weld.tri(points[a], points[b], points[c]);
                 }
             }
-            let mut body = weld.out;
+            tris.extend(weld.out.t.drain(..).map(|t| (piece, t)));
+        }
+        let points = weld.out.v;
+        let closed = outward(&points, &mut tris);
+        for (piece, prim) in prims.iter().enumerate() {
+            let mut body = Tri::default();
+            let mut own: HashMap<u32, u32> = HashMap::new();
+            for (_, t) in tris.iter().filter(|t| t.0 == piece) {
+                body.t.push(t.map(|i| {
+                    *own.entry(i).or_insert_with(|| {
+                        body.v.push(points[i as usize]);
+                        (body.v.len() - 1) as u32
+                    })
+                }));
+            }
             for prism in cuts.get(&extras.entity_index).into_iter().flatten() {
                 let mut prism = prism.clone();
                 for k in 0..3 {
@@ -795,6 +848,8 @@ pub fn build(model: &IfcModel, step: &mut dyn FnMut(usize, usize)) -> Meshes {
                     rgba as usize,
                     e0,
                     edges.len() * 2,
+                    prim.material.unwrap_or(u32::MAX as usize),
+                    usize::from(!closed),
                 ]
                 .map(|n| n as u32),
             );

@@ -1,5 +1,5 @@
 // The properties palette: what is selected, or else the view on screen.
-import { CATEGORIES, categoryOf } from '../catalog.js';
+import { CATEGORIES, categoryOf, familyOf, typeTitle } from '../catalog.js';
 import * as E from '../edit.js';
 import { dist, mad, sub, unit } from '../geom.js';
 import { HOSTED } from '../model.js';
@@ -39,14 +39,14 @@ function contents(app) {
   if (cats.size > 1) { const n = {}; for (const e of els) { const c = e.cat === 'view' ? 'Views' : CATEGORIES[categoryOf(e, app.doc)]?.name || 'Other'; n[c] = (n[c] || 0) + 1; } return [head(app, els, els.length + ' items', 'Several kinds'), sect(app, 'Selected', Object.entries(n).map(([k, v]) => ({ kind: 'node', label: k, node: button(`${v}. Keep these only`, () => app.select(els.filter(e => (e.cat === 'view' ? 'Views' : CATEGORIES[categoryOf(e, app.doc)]?.name || 'Other') === k).map(e => e.id)), { cls: 'plain' }) })))]; }
   if (cats.has('view')) return els.length === 1 ? [head(app, els, els[0].name, 'View mark'), viewSections(app, els[0])] : [head(app, els, els.length + ' views', '')];
   const C = CATEGORIES[[...cats][0]], typed = els.every(e => e.type && app.doc.has(e.type));
-  return [head(app, els, els.length > 1 ? `${els.length} ${C.name.toLowerCase()}` : els[0].cat === 'component' ? app.doc.typeOf(els[0]).name || C.one : C.one, typed ? '' : els[0].fam || '', typed), elementSections(app, els), fromFile(app, els)];
+  return [head(app, els, els.length > 1 ? `${els.length} ${C.name.toLowerCase()}` : els[0].cat === 'component' ? familyOf(app.doc.typeOf(els[0])) || app.doc.typeOf(els[0]).name || C.one : C.one, typed ? '' : els[0].fam || '', typed), elementSections(app, els), fromFile(app, els)];
 }
 
 function head(app, els, name, sub, typed) {
   const { doc } = app, one = els[0], out = h('div.head');
   if (!typed) { out.append(h('div.what', h('div', h('b', name), sub && h('small', sub)))); return out; }
   const type = els.every(e => e.type === one.type) ? one.type : null;
-  out.append(h('div.what', h('div', h('b', name), one.mesh && h('small', 'As drawn in the Revit file'))));
+  out.append(h('div.what', h('div', h('b', name), one.src && h('small', app.model.geo.get(one.id)?.came || one.cat === 'room' ? 'As it is in the Revit file' : 'From the Revit file, changed since'))));
   out.append(app.ui.typeButton({ of: doc.get(one.type).of, value: type, big: true, filter: t => sameGroup(doc.get(one.type), t), set: id => app.edit('Change type', () => { for (const e of els) doc.set(e.id, E.shaped({ type: id, ...(e.cat === 'door' || e.cat === 'window' ? { w: undefined, h: undefined } : {}), thick: undefined })); }) }));
   out.append(h('div.acts', button('Edit type', () => app.ui.editType(type || one.type), { ico: 'edit' }), button('All like this', () => app.run('all'))));
   return out;
@@ -130,6 +130,7 @@ function elementSections(app, els) {
       about.push(text('Name', 'name'), single && text('Number', 'number'));
       place.push(info('Level', e => doc.get(e.level)?.name), { kind: 'length', label: 'Ceiling', ...same(e => +(model.regions.get(e.id) ? model.roomHeight(e, model.regions.get(e.id)) : e.h || 0).toFixed(6)), empty: 'By level', set: v => put('Change room height', { h: v > 0 ? v : undefined }) });
       const lost = els.filter(e => !model.regions.get(e.id)).length;
+      if (els.some(e => e.fixed)) about.push({ kind: 'button', label: 'Follow the walls', icon: 'wall', run: () => put('Follow the walls', { fixed: undefined, poly: undefined, holes: undefined }, true) });
       if (lost) size.push({ kind: 'info', label: 'Area', value: single ? 'Not enclosed. Close the gap in its walls or draw a room divider' : lost + ' not enclosed' }); else size.push(sum('Area', 'area', A), sum('Perimeter', 'perimeter', L), sum('Volume', 'volume', V));
       break;
     }
@@ -192,17 +193,19 @@ const withOwn = (list, s) => list.some(([k]) => k === s) ? list : [[s, U.scaleNa
 
 /** The button that shows a type and opens the picker. */
 export function typeButton(app, d) {
-  const t = app.doc.get(d.value), b = h('button.type', { type: 'button', title: 'Change type', 'aria-label': 'Type: ' + (t?.name || 'varies') }, thumb(app, t, d.big ? 42 : 32, d.big ? 42 : 32), h('span', t?.name || 'Varies'));
+  const t = app.doc.get(d.value), b = h('button.type', { type: 'button', title: 'Change type', 'aria-label': 'Type: ' + (typeTitle(t) || 'varies') }, thumb(app, t, d.big ? 42 : 32, d.big ? 42 : 32), h('span', familyOf(t) && h('small', familyOf(t)), t?.name || 'Varies'));
   b.onclick = () => pickType(app, b, d);
   return b;
 }
 export function pickType(app, at, { of, filter = () => true, value, set }) {
   const { doc } = app, all = doc.types(of).filter(filter), lines = LAYERED.has(of) && !all.every(t => t.kind === 'curtain'), find = h('input', { type: 'search', placeholder: 'Search types', 'aria-label': 'Search types' }), list = h('div.pick');
   let shut = null;
-  const card = t => h('button', { type: 'button', class: t.id === value ? 'on' : '', onclick: () => { shut(); set(t.id); } }, thumb(app, t, lines ? 44 : 76, lines ? 44 : 60), lines ? h('span', t.name, h('small', t.kind === 'curtain' ? 'Glazed' : U.length(app.model.thickness(t), doc.units, { unit: true }))) : h('span', t.name));
+  const card = t => h('button', { type: 'button', class: t.id === value ? 'on' : '', onclick: () => { shut(); set(t.id); } }, thumb(app, t, lines ? 44 : 76, lines ? 44 : 60), lines ? h('span', t.name, h('small', t.kind === 'curtain' ? 'Glazed' : U.length(app.model.thickness(t), doc.units, { unit: true }))) : h('span', familyOf(t) || t.name, familyOf(t) && h('small', t.name)));
+  const own = all.some(t => t.file) && !all.every(t => t.file), kind = t => (own ? t.file ? 'From the Revit file' : 'Draftyard’s own' : '') + (of === 'component' ? (own ? ' · ' : '') + (CATEGORIES[t.group]?.name || 'Other') : '');
+  if (own) all.sort((a, b) => !!b.file - !!a.file);
   const draw = () => {
-    const q = find.value.trim().toLowerCase(), hits = all.filter(t => !q || (t.name + ' ' + (CATEGORIES[t.group]?.name || '')).toLowerCase().includes(q)), groups = new Map();
-    for (const t of hits) { const g = of === 'component' ? CATEGORIES[t.group]?.name || 'Other' : ''; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(t); }
+    const q = find.value.trim().toLowerCase(), hits = all.filter(t => !q || (t.name + ' ' + (t.fam || '') + ' ' + (CATEGORIES[t.group]?.name || '')).toLowerCase().includes(q)), groups = new Map();
+    for (const t of hits) { const g = kind(t); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(t); }
     fill(list, hits.length ? [...groups].map(([g, l]) => [g && h('h3', g), h('div.cards', { class: lines ? 'lines' : '' }, l.map(card))]) : h('p.quiet', 'Nothing by that name'));
   };
   find.oninput = draw; find.onkeydown = e => { if (e.key === 'Enter') list.querySelector('button')?.click(); if (e.key !== 'Escape') e.stopPropagation(); };

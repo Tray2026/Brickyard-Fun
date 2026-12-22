@@ -5,8 +5,12 @@ import { HOSTED } from './model.js';
 
 const near = (p, q) => dist(p, q) < 0.013;
 
-/** An imported element that is being reshaped lets go of the mesh it came with. */
-export const shaped = patch => ({ ...patch, mesh: undefined });
+// Changes that only say where a thing is. Anything else changes its shape.
+const PLACING = new Set(['at', 'rot', 'flipX', 'flipY', 'd', 'sill', 'host', 'level', 'off', 'base', 'mark', 'note', 'tag', 'pin', 'bounding']);
+/** An imported element that is being reshaped lets go of the mesh it came with. One that is only moved keeps it. */
+export const shaped = patch => Object.keys(patch).every(k => PLACING.has(k)) ? patch : { ...patch, mesh: undefined };
+/** Whether something goes wherever its wall goes. */
+export const rides = (e, doc) => HOSTED.has(e.cat) && !!doc.get(e.host)?.a;
 
 /** Move one end of a wall, keeping its doors where they are. */
 export function setEnd(app, id, k, p) {
@@ -35,9 +39,9 @@ export function mapElement(app, e, f, turn = 0, flip = false, dz = 0) {
     else { p.rot = ang(r, Math.PI / 2); p.flipX = !e.flipX; }
   }
   if (e.cat === 'dim') { p.at = f(e.at); p.dir = flip ? ang(e.dir, 0) : e.dir + turn; p.refs = e.refs.map(r => r.p ? { p: f(r.p) } : r); }
-  if (e.mesh) {
+  if (e.mesh && !app.model.stance(e)) { // the rest follow from where they now stand
     const m = e.mesh, t = m.t || [0, 0, 0], o = f([t[0], t[1]]);
-    p.mesh = { ...m, t: [o[0], o[1], t[2] + dz], r: flip ? ang(m.r || 0, Math.PI / 2) : (m.r || 0) + turn, ...(flip ? { m: !m.m } : {}) };
+    p.mesh = { ...m, t: [o[0], o[1], t[2] + (m.z === undefined ? dz : 0)], r: flip ? ang(m.r || 0, Math.PI / 2) : (m.r || 0) + turn, ...(flip ? { m: !m.m } : {}) };
   }
   if (dz) { if (e.cat === 'level') p.z = e.z + dz; else if (['floor', 'ceiling', 'roof', 'beam', 'component', 'railing'].includes(e.cat)) p.off = (e.off || 0) + dz; else if (e.level) { p.base = (e.base || 0) + dz; if (e.top) p.topOff = (e.topOff || 0) + dz; } }
   doc.set(id, p);
@@ -72,7 +76,7 @@ export function move(app, ids, v, { dz = 0, join = true } = {}) {
   for (const id of ids) {
     const e = doc.get(id);
     if (!e || e.pin) continue;
-    if (HOSTED.has(e.cat)) { if (!set.has(e.host)) slideHosted(app, e, v, dz); continue; }
+    if (rides(e, doc)) { if (!set.has(e.host)) slideHosted(app, e, v, dz); continue; }
     if (e.cat === 'view' && e.kind !== 'section') { if (e.kind === 'elevation') doc.set(id, { mark: [0, 1].map(i => (e.mark || app.markAt(e))[i] + v[i]) }); continue; }
     mapElement(app, e, p => [p[0] + v[0], p[1] + v[1]], 0, false, dz);
   }
@@ -93,11 +97,9 @@ export function slideHosted(app, e, v, dz = 0) {
 
 /** Turn a set about c. */
 export function rotate(app, ids, c, t) {
-  const set = new Set(ids);
-  for (const id of ids) { const e = app.doc.get(id); if (e && !e.pin && !(HOSTED.has(e.cat)) && !(e.cat === 'view' && e.kind !== 'section')) mapElement(app, e, p => rotAbout(p, c, t), t); }
-  void set;
+  for (const id of ids) { const e = app.doc.get(id); if (e && !e.pin && !rides(e, app.doc) && !(e.cat === 'view' && e.kind !== 'section')) mapElement(app, e, p => rotAbout(p, c, t), t); }
 }
-export function mirror(app, ids, a, b) { for (const id of ids) { const e = app.doc.get(id); if (e && !e.pin && !HOSTED.has(e.cat) && !(e.cat === 'view' && e.kind !== 'section')) mapElement(app, e, p => flipIn(p, a, b), 0, true); } }
+export function mirror(app, ids, a, b) { for (const id of ids) { const e = app.doc.get(id); if (e && !e.pin && !rides(e, app.doc) && !(e.cat === 'view' && e.kind !== 'section')) mapElement(app, e, p => flipIn(p, a, b), 0, true); } }
 
 /** Duplicate in place, doors with their walls. Returns the new ids. */
 export function copy(app, ids) {
@@ -244,7 +246,8 @@ export function footprint(app, e) {
   const { doc, model } = app, t = doc.typeOf(e);
   if (e.cat === 'stair') { if (e.mesh) return null; const { ring } = model.stairOf(e), [a, b, c] = ring; return { c: [(a[0] + c[0]) / 2, (a[1] + c[1]) / 2], r: Math.atan2(b[1] - a[1], b[0] - a[0]), w: dist(a, b), d: dist(b, c) }; }
   if (!e.at || !t.w) return null;
-  return { c: e.at, r: e.rot || 0, w: t.w, d: t.d || t.w };
+  const [w, d] = e.size || [t.w, t.d || t.w];
+  return { c: e.at, r: e.rot || 0, w, d };
 }
 
 /** Set something's back against the nearest wall face, and its sides against what is there. */

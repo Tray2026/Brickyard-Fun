@@ -112,5 +112,5 @@ export function progress(title, stop) {
   const end = () => { if (d.isConnected) { d.close(); d.remove(); } };
   d.oncancel = e => e.preventDefault();
   layer().append(d); d.showModal();
-  return { set(t, k) { text.textContent = t; bar.classList.toggle('busy', k === undefined || k === null); bar.firstChild.style.width = Math.round((k || 0) * 100) + '%'; }, done: end };
+  return { show(el) { d.firstChild.prepend(el); }, set(t, k) { text.textContent = t; bar.classList.toggle('busy', k === undefined || k === null); bar.firstChild.style.width = Math.round((k || 0) * 100) + '%'; }, done: end };
 }

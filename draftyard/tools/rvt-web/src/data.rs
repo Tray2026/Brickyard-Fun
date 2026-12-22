@@ -118,11 +118,36 @@ fn value(v: &PropertyValue) -> Value {
     }
 }
 
+/// Whether a property of the reader's own record set is about the building
+/// rather than about how it was read. Type parameters keep the names Revit
+/// shows, which have spaces or are one word.
+fn telling(name: &str) -> bool {
+    const KEPT: [&str; 11] = [
+        "RevitClass",
+        "FamilyName",
+        "TypeName",
+        "LevelElementId",
+        "AxisLength",
+        "SectionShape",
+        "SectionWidth",
+        "SectionDepth",
+        "SectionWebThickness",
+        "SectionFlangeThickness",
+        "SpaceKind",
+    ];
+    KEPT.contains(&name)
+        || name.contains(' ')
+        || !name.chars().skip(1).any(char::is_uppercase)
+        || name.chars().all(|c| !c.is_lowercase())
+}
+
 fn set(s: &PropertySet) -> Value {
+    let own = s.name == export_content::ELEMENT_RECORD_PROPERTY_SET;
     json!([
         s.name,
         s.properties
             .iter()
+            .filter(|p| !own || telling(&p.name))
             .map(|p| json!([p.name, value(&p.value)]))
             .collect::<Vec<_>>()
     ])
@@ -141,12 +166,51 @@ fn text<'a>(s: Option<&'a PropertySet>, key: &str) -> Option<&'a str> {
 pub fn model(model: &IfcModel, shift: [f64; 3]) -> Value {
     let mut extra: std::collections::HashMap<usize, Vec<Value>> = Default::default();
     let mut aggregates = Vec::new();
+    let mut openings = Vec::new();
     for entity in &model.entities {
         match entity {
             IfcEntity::ElementPropertySet { element, set: s } if !s.properties.is_empty() => {
                 extra.entry(*element).or_default().push(set(s));
             }
             IfcEntity::Aggregate { whole, parts } => aggregates.push(json!([whole, parts])),
+            // Holes with nothing in them. In a wall the ring runs along its
+            // axis and up; in anything else it lies in plan.
+            IfcEntity::WallProfileOpening {
+                host,
+                outline_feet,
+                axis_turn_radians,
+                plane_offset_feet,
+                thickness_feet,
+                ..
+            } => openings.push(json!({
+                "host": host, "ring": outline_feet, "turn": axis_turn_radians,
+                "off": plane_offset_feet, "thick": thickness_feet,
+            })),
+            IfcEntity::WallCutOpening {
+                host,
+                tag,
+                outline_feet,
+                axis_turn_radians,
+                plane_offset_feet,
+                thickness_feet,
+                recess,
+                ..
+            } => openings.push(json!({
+                "host": host, "ring": outline_feet, "turn": axis_turn_radians,
+                "off": plane_offset_feet, "thick": thickness_feet, "by": tag, "recess": recess,
+            })),
+            IfcEntity::VoidOpening {
+                host,
+                outline_feet,
+                depth_feet,
+                ..
+            }
+            | IfcEntity::HostedCutOpening {
+                host,
+                outline_feet,
+                depth_feet,
+                ..
+            } => openings.push(json!({"host": host, "plan": outline_feet, "thick": depth_feet})),
             _ => {}
         }
     }
@@ -264,6 +328,7 @@ pub fn model(model: &IfcModel, shift: [f64; 3]) -> Value {
             "bands": l.layers.iter().map(|b| json!([b.width_feet, b.color_packed, b.name])).collect::<Vec<_>>(),
         }))).collect::<Map<String, Value>>(),
         "aggregates": aggregates,
+        "openings": openings,
         "shift": shift,
         "elements": elements,
     })

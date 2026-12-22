@@ -7,7 +7,8 @@ export const CATEGORIES = {
   opening: { name: 'Openings', one: 'Opening', w: 1.6 },
   floor: { name: 'Floors', one: 'Floor', w: 3 }, ceiling: { name: 'Ceilings', one: 'Ceiling', w: 2 }, roof: { name: 'Roofs', one: 'Roof', w: 3 },
   column: { name: 'Columns', one: 'Column', w: 3 }, beam: { name: 'Beams', one: 'Beam', w: 3 },
-  stair: { name: 'Stairs', one: 'Stair', w: 2 }, railing: { name: 'Railings', one: 'Railing', w: 1.4 },
+  foundation: { name: 'Foundations', one: 'Foundation', w: 3 }, rebar: { name: 'Reinforcement', one: 'Reinforcement', w: 1 },
+  stair: { name: 'Stairs', one: 'Stair', w: 2 }, ramp: { name: 'Ramps', one: 'Ramp', w: 2 }, railing: { name: 'Railings', one: 'Railing', w: 1.4 },
   furniture: { name: 'Furniture', one: 'Furniture', w: 1.2 }, casework: { name: 'Casework', one: 'Casework', w: 1.4 },
   plumbing: { name: 'Plumbing fixtures', one: 'Plumbing fixture', w: 1.2 }, lighting: { name: 'Lighting', one: 'Light', w: 1.2 },
   equipment: { name: 'Equipment', one: 'Equipment', w: 1.2 }, mep: { name: 'Pipes and ducts', one: 'Pipe or duct', w: 1.4 },
@@ -24,6 +25,10 @@ export const FINISHES = ['Plain', 'Brick', 'Blockwork', 'Insulation', 'Concrete'
 
 /** Things a plan or section draws whole rather than slicing. */
 export const UNCUT = new Set(['furniture', 'casework', 'plumbing', 'lighting', 'equipment', 'planting', 'entourage', 'railing']);
+
+/** The family a type from a Revit file belongs to. Walls and slabs all share a few that say nothing. */
+export const familyOf = t => (t?.fam && !t.layers && t.kind !== 'curtain' ? t.fam : '');
+export const typeTitle = t => (familyOf(t) ? familyOf(t) + ': ' : '') + (t?.name || '');
 
 /** The category an element is filed under. Loose items take their type's. */
 export const categoryOf = (e, doc) => e.cat === 'component' ? e.group || doc.get(e.type)?.group || 'generic' : e.cat;

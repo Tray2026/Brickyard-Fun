@@ -179,7 +179,7 @@ export class SelectTool extends Tool {
     const at = pane.pointAt(e.x, e.y);
     if (!at) return;
     const p = [at[0], at[1]], ppm = pane.flat ? pane.cam.ppm : pane.cam.pxPerM(at), tol = (e.touch ? 16 : 9) / ppm;
-    if (one && HOSTED.has(one.cat)) { this.live(() => this.slide(one, p, tol, e)); return; }
+    if (one && E.rides(one, doc)) { this.live(() => this.slide(one, p, tol, e)); return; }
     if (one?.cat === 'room') { this.live(() => { const r = app.model.regions.get(one.id); void r; doc.set(one.id, { tag: [(one.tag || one.at)[0] + p[0] - m.base[0], (one.tag || one.at)[1] + p[1] - m.base[1]] }); }); return; }
     if (m.n) {
       let t = dot(sub(p, m.base), m.n);

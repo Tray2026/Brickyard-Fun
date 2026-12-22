@@ -1,5 +1,5 @@
 // The project browser: every view, and the types you can place.
-import { CATEGORIES } from '../catalog.js';
+import { CATEGORIES, typeTitle } from '../catalog.js';
 import { ColumnTool, ComponentTool, HostedTool, LineTool, RailingTool, SlabTool, StairTool, WallTool } from '../tools/draw.js';
 import { fill, h, icon } from './dom.js';
 import { VIEW_ICON, soon } from './frame.js';
@@ -28,8 +28,8 @@ export function browserPanel(app) {
       return group('v:' + k, name, l.length, l.map(v => h('div.leaf', { class: (app.active.viewId === v.id ? 'active' : '') + (app.tabs.includes(v.id) ? ' open' : '') }, h('button', { type: 'button', title: v.name, onclick: () => { app.openView(v.id); app.ui.tuck(); }, oncontextmenu: e => { e.preventDefault(); app.ui.viewMenu(v.id, { x: e.clientX, y: e.clientY }); } }, icon(VIEW_ICON[k], 19), h('span', v.name)), h('button.dots', { type: 'button', 'aria-label': 'More for ' + v.name, onclick: e => app.ui.viewMenu(v.id, e.currentTarget) }, icon('more', 18)))), q);
     });
     const types = [...OF, ['component', 'Components']].map(([of, name]) => {
-      const l = doc.types(of).filter(t => hit(t.name) || (of === 'component' && hit(CATEGORIES[t.group]?.name || '')));
-      return group('t:' + of, name, l.length, l.map(t => h('div.leaf', h('button', { type: 'button', title: 'Place ' + t.name, onclick: () => { placeType(app, t); app.ui.tuck(); } }, h('span', t.name)), h('button.dots', { type: 'button', 'aria-label': 'Edit ' + t.name, onclick: () => app.ui.editType(t.id) }, icon('edit', 17)))), q);
+      const l = doc.types(of).filter(t => hit(t.name) || hit(t.fam || '') || (of === 'component' && hit(CATEGORIES[t.group]?.name || '')));
+      return group('t:' + of, name, l.length, l.map(t => h('div.leaf', h('button', { type: 'button', title: 'Place ' + typeTitle(t), onclick: () => { placeType(app, t); app.ui.tuck(); } }, h('span', typeTitle(t))), h('button.dots', { type: 'button', 'aria-label': 'Edit ' + typeTitle(t), onclick: () => app.ui.editType(t.id) }, icon('edit', 17)))), q);
     });
     fill(body, views, types);
     if (!body.childNodes.length) fill(body, h('p.quiet', { style: { padding: '10px 14px' } }, 'Nothing by that name'));

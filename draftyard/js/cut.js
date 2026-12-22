@@ -2,6 +2,7 @@
 // thick lines round the outside, thin ones between the layers.
 import { area, inside, triangulate } from './geom.js';
 import { visible } from './joins.js';
+import { finishOf } from './mesh.js';
 
 const Q = 2e4; // points this close (0.05 mm) are one
 
@@ -32,9 +33,9 @@ export function slice(geo, n, c, R, U, skip = 0) {
         if (Math.abs(p[0] - q[0]) + Math.abs(p[1] - q[1]) + Math.abs(p[2] - q[2]) < 1e-6) continue;
         const k = clear ? 1 : tk ? tk[i / 3] : 0;
         if (k !== 2) (k === 1 ? thin : thick).push(p[0], p[1], p[2], q[0], q[1], q[2]);
-        const col = oneCol ? g.col : g.col[idx[i]], key = col * 32 + (fl >> 3);
+        const col = oneCol ? g.col : g.col[idx[i]], key = col * 32 + finishOf(fl);
         let l = groups.get(key);
-        if (!l) groups.set(key, l = { c: col, h: fl >> 3, segs: [] });
+        if (!l) groups.set(key, l = { c: col, h: finishOf(fl), segs: [] });
         l.segs.push([p, q]);
       }
     }

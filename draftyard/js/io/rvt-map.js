@@ -1,0 +1,416 @@
+// Turns what the Revit reader found into a Draftyard project. A wall arrives as a
+// wall, a door as a door in it and a room as a room, so they can be measured,
+// scheduled and changed, while each is still drawn with the shape the file gave
+// it (see "Shapes that came from a file" in model.js). What can't be made sense
+// of keeps its shape and its name. The file counts in feet, Draftyard in metres.
+// Nothing here touches the page: it runs in a worker, and in tests.
+import { seed } from '../catalog.js';
+import { Doc } from '../doc.js';
+import { Grid, area, bounds, convexHull, cross, dist, dot, inside, left, lerp, lineX, mad, mul, pole, sub, tidy, unit, weld } from '../geom.js';
+import { HOSTED, Model } from '../model.js';
+
+const FT = 0.3048;
+
+// ---- What things are ----
+
+// Revit's own categories, as [ours, theirs]. The rest of the list is loose
+// things, filed under a group so views can hide them together.
+const KINDS = [['wall', 'Walls'], ['door', 'Doors'], ['window', 'Windows'], ['floor', 'Floors'], ['ceiling', 'Ceilings'], ['roof', 'Roofs'], ['column', 'Columns|Structural Columns'], ['beam', 'Structural Framing'], ['stair', 'Stairs'], ['railing', 'Railings'], ['room', 'Rooms']];
+const GROUPS = [
+  ['wall', 'Walls: Wall Sweeps|Walls: Reveals|Curtain Panels|Curtain Wall Mullions|Curtain Systems'], ['floor', 'Floors: Slab Edges'], ['roof', 'Roofs: Gutters|Roofs: Fascias|Roofs: Roof Soffits'],
+  ['stair', 'Stairs: Landings|Stairs: Runs|Stairs: Supports'], ['ramp', 'Ramps'], ['foundation', 'Structural Foundations'], ['rebar', 'Structural Rebar|Structural Fabric Reinforcement|Structural Stiffeners|Structural Connections'],
+  ['beam', 'Structural Trusses|Structural Beam Systems'], ['furniture', 'Furniture|Furniture Systems'], ['casework', 'Casework'], ['plumbing', 'Plumbing Fixtures|Plumbing Equipment'], ['lighting', 'Lighting Fixtures|Lighting Devices'],
+  ['equipment', 'Electrical Equipment|Electrical Fixtures|Mechanical Equipment|Specialty Equipment|Food Service Equipment|Medical Equipment|Communication Devices|Data Devices|Fire Alarm Devices|Nurse Call Devices|Security Devices|Telephone Devices|Audio Visual Devices'],
+  ['mep', 'Air Terminals|Cable Tray Fittings|Cable Trays|Conduit Fittings|Conduits|Duct Accessories|Duct Fittings|Ducts|Flex Ducts|Flex Pipes|Pipe Accessories|Pipe Fittings|Pipes|Sprinklers'],
+  ['planting', 'Planting'], ['entourage', 'Entourage'], ['site', 'Site|Site: Pads|Parking|Topography|Toposolid|Roads|Hardscape'], ['generic', 'Generic Models|Mass|Assemblies|Signage|Temporary Structures|Vertical Circulation'],
+];
+const table = list => new Map(list.flatMap(([ours, theirs]) => theirs.split('|').map(n => [n, ours])));
+const KIND = table(KINDS), GROUP = table(GROUPS);
+// For when the file doesn't name the category.
+const IFC_KIND = { IFCWALL: 'wall', IFCWALLSTANDARDCASE: 'wall', IFCCURTAINWALL: 'wall', IFCDOOR: 'door', IFCWINDOW: 'window', IFCSLAB: 'floor', IFCROOF: 'roof', IFCCOVERING: 'ceiling', IFCCOLUMN: 'column', IFCBEAM: 'beam', IFCSTAIR: 'stair', IFCSTAIRFLIGHT: 'stair', IFCRAILING: 'railing', IFCSPACE: 'room' };
+const IFC_GROUP = [[/^IFCRAMP/, 'ramp'], [/^IFC(MEMBER|PLATE)$/, 'wall'], [/^IFC(FOOTING|PILE)$/, 'foundation'], [/^IFC(REINFORC|TENDON)/, 'rebar'], [/^IFC(SYSTEM)?FURN/, 'furniture'], [/^IFCSANITARY/, 'plumbing'], [/^IFC(LIGHT|LAMP)/, 'lighting'], [/^IFC(DUCT|PIPE|CABLE|FLOW|AIRTERM|FIRESUPP|VALVE|DAMPER)/, 'mep'], [/^IFCGEOGRAPHIC/, 'planting'], [/^IFC(ELECTRIC|ALARM|OUTLET|TRANSPORT|UNITARY|PUMP|BOILER|TANK|COMMUN|AUDIO)/, 'equipment']];
+
+const HATCH = [[/brick/i, 1], [/cmu|masonry unit|block/i, 2], [/insul|batt|mineral wool/i, 3], [/ceramic|porcelain|quarry tile|mosaic|floor tile|wall tile/i, 10], [/shingle|slate|roof(ing)?\b.*tile|clay tile/i, 8], [/standing seam/i, 11], [/siding|clapboard|weatherboard|cladding/i, 7], [/concrete|screed|mortar|grout|cement(?!.*board)/i, 4], [/pav(er|ing)|cobble|flagstone/i, 12], [/parquet|hardwood|floorboard|wood floor/i, 9], [/earth|soil|grass|gravel|topsoil|\bsand\b/i, 6], [/wood|timber|lumber|plywood|\bosb\b|\bmdf\b|\boak\b|\bpine\b|cherry|walnut|birch|maple|mahogany|cedar|spruce|joist|rafter/i, 5]];
+const hatchOf = name => HATCH.find(([re]) => re.test(name))?.[1] || 0;
+// What stands in where the file gives a thing no material.
+const PLAIN = { wall: 'White paint', door: 'White paint', window: 'Glass', floor: 'Concrete', ceiling: 'Plasterboard', roof: 'Roof membrane', column: 'Concrete', beam: 'Steel', stair: 'Concrete', railing: 'Aluminium, dark', furniture: 'Oak', casework: 'Cabinet', plumbing: 'Ceramic', lighting: 'Aluminium', equipment: 'Aluminium', mep: 'Aluminium', planting: 'Foliage', foundation: 'Concrete', ramp: 'Concrete', rebar: 'Steel', site: 'Paving' };
+
+/** The project's own way of writing lengths. */
+export function unitsOf(named = {}) {
+  const v = Object.entries(named).find(([k]) => /spec\.aec:length\b/.test(k))?.[1] || '';
+  return /millimet/i.test(v) ? 'mm' : /centimet/i.test(v) ? 'cm' : /unit:met(er|re)s/i.test(v) ? 'm' : /feet|foot/i.test(v) ? 'ft' : /inch/i.test(v) ? 'in' : null;
+}
+
+// ---- Shapes ----
+
+/**
+ * {doc, blob, counts}: the project, the arrays its shapes live in, and how many
+ * of each thing came across. `parts` has ten columns a row: element, first
+ * vertex, vertices, first index, indices, colour, first line end, line ends,
+ * material and whether the element's faces leave gaps; `materials` are [name,
+ * whether its colour was read].
+ */
+export function toProject({ name = 'Revit project', key = 'rvt', units, model, materials = [], pos, idx, edge, parts }, tell = () => {}) {
+  const doc = new Doc(), els = new Map(model.elements.map(e => [e.i, e])), rows = new Map();
+  for (let i = 0; i + 9 < parts.length; i += 10) { const k = parts[i], r = Array.from(parts.subarray(i + 1, i + 10)); rows.has(k) ? rows.get(k).push(r) : rows.set(k, [r]); }
+
+  // The numbers that stand behind the model, read once.
+  const set = (e, n) => e.ps?.find(s => s[0] === n)?.[1];
+  const from = (list, n) => { const v = list?.find(p => p[0] === n)?.[1]; return v && v[1] !== '' && v[1] !== null ? v[1] : undefined; };
+  const own = (e, n) => from(set(e, 'RvtElementRecordGeometry'), n);
+  const param = (e, ...names) => { for (const n of names) for (const s of e.ps || []) { const v = from(s[1], n); if (v !== undefined) return v; } };
+  const pt = p => [p[0] * FT, p[1] * FT, p[2] * FT];
+
+  const kindOf = e => {
+    const c = param(e, 'Category');
+    if (c) { const k = KIND.get(c); if (k) return { cat: k }; const g = GROUP.get(c) || GROUP.get(c.split(':')[0]); if (g) return { cat: 'component', group: g }; }
+    const k = e.t === 'IFCSLAB' && e.pt === 'BASESLAB' ? null : IFC_KIND[e.t];
+    if (k && !c) return { cat: k };
+    return { cat: 'component', group: e.pt === 'BASESLAB' ? 'foundation' : IFC_GROUP.find(([re]) => re.test(e.t))?.[1] || 'generic' };
+  };
+
+  // ---- Which pieces make one thing ----
+
+  // A stair is its flights and landings and a curtain wall its panels and
+  // mullions: they come in as one. So do the pieces of a slab in several parts.
+  const into = new Map(), whole = i => { const seen = new Set(); while (into.has(i) && !seen.has(i)) { seen.add(i); i = into.get(i); } return i; };
+  const holds = t => ['IFCSTAIR', 'IFCRAMP', 'IFCCURTAINWALL', 'IFCRAILING', 'IFCROOF'].includes(t), stands = t => ['IFCDOOR', 'IFCWINDOW', 'IFCSPACE'].includes(t);
+  for (const [w, list] of model.aggregates || []) if (holds(els.get(w)?.t)) for (const p of list) if (els.has(p) && p !== w && !stands(els.get(p).t)) into.set(p, w);
+  for (const e of model.elements) if (!into.has(e.i) && (e.t === 'IFCPLATE' || e.t === 'IFCMEMBER') && holds(els.get(e.host)?.t)) into.set(e.i, e.host);
+  const byId = new Map();
+  for (const e of model.elements) { if (into.has(e.i) || !e.id || stands(e.t)) continue; const k = e.t + e.id; if (byId.has(k)) into.set(e.i, byId.get(k)); else byId.set(k, e.i); }
+  const pieces = new Map();
+  for (const i of into.keys()) { const w = whole(i); pieces.has(w) ? pieces.get(w).push(i) : pieces.set(w, [i]); }
+  const rowsOf = e => [e.i, ...(pieces.get(e.i) || [])].flatMap(i => rows.get(i) || []);
+
+  // ---- Measuring shapes ----
+
+  /** The box around some rows, seen along u and square to it from o: [s0, n0, z0, s1, n1, z1]. */
+  const boxIn = (list, o = [0, 0], u = [1, 0]) => {
+    const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+    for (const [v0, vn] of list) for (let i = v0 * 3; i < (v0 + vn) * 3; i += 3) {
+      const x = pos[i] - o[0], y = pos[i + 1] - o[1], s = x * u[0] + y * u[1], n = y * u[0] - x * u[1], z = pos[i + 2];
+      if (s < b[0]) b[0] = s; if (n < b[1]) b[1] = n; if (z < b[2]) b[2] = z; if (s > b[3]) b[3] = s; if (n > b[4]) b[4] = n; if (z > b[5]) b[5] = z;
+    }
+    return b[0] <= b[3] ? b : null;
+  };
+  /** Which way a long thin thing runs, by the tightest rectangle round it. */
+  const runs = list => {
+    let pts = [];
+    for (const [v0, vn] of list) { for (let i = v0 * 3; i < (v0 + vn) * 3; i += 3) pts.push([pos[i], pos[i + 1]]); if (pts.length > 4000) pts = convexHull(pts); }
+    const h = convexHull(pts);
+    let best = null;
+    for (let i = 0; i < h.length; i++) {
+      const u = unit(sub(h[(i + 1) % h.length], h[i])), s = h.map(p => dot(p, u)), n = h.map(p => cross(u, p)), S = Math.max(...s) - Math.min(...s), N = Math.max(...n) - Math.min(...n);
+      if (!best || S * N < best.k - 1e-9) best = { k: S * N, u: S >= N ? u : left(u), s: Math.max(S, N), n: Math.min(S, N) };
+    }
+    return best;
+  };
+  /** The flat face at height z, up or down, as {poly, holes}, if there is one and it is all of the thing's plan. */
+  const outlineAt = (list, z, up) => {
+    const { id, pts } = weld(), edges = new Map(), point = i => id([pos[i * 3], pos[i * 3 + 1]]);
+    let flat = 0, all = 0;
+    for (const [v0, , i0, n] of list) for (let i = i0; i < i0 + n; i += 3) {
+      const t = [idx[i] + v0, idx[i + 1] + v0, idx[i + 2] + v0], [a, b, c] = t.map(k => [pos[k * 3], pos[k * 3 + 1]]), A = cross(sub(b, a), sub(c, a)) / 2 * (up ? 1 : -1);
+      if (A < 1e-9) continue;
+      const level = t.every(k => Math.abs(pos[k * 3 + 2] - z) < 0.003);
+      all += level ? 0 : A;
+      if (!level) continue;
+      flat += A;
+      const v = up ? t.map(point) : [point(t[0]), point(t[2]), point(t[1])];
+      for (let k = 0; k < 3; k++) { const p = v[k], q = v[(k + 1) % 3]; if (p === q) continue; if (!edges.delete(q + '|' + p)) edges.set(p + '|' + q, [p, q]); }
+    }
+    if (flat < 0.01) return null;
+    const next = new Map();
+    for (const [p, q] of edges.values()) next.has(p) ? next.get(p).push(q) : next.set(p, [q]);
+    const rings = [];
+    for (const start of next.keys()) while (next.get(start)?.length) {
+      const ring = [start]; let at = next.get(start).pop();
+      while (at !== start && at !== undefined && ring.length < 5000) { ring.push(at); at = next.get(at)?.pop(); }
+      if (at !== start) return null;
+      if (ring.length > 2) rings.push(tidy(ring.map(k => pts[k]), 1e-3));
+    }
+    const outer = rings.filter(r => r.length > 2 && area(r) > 0.005), holes = rings.filter(r => r.length > 2 && area(r) < -0.005);
+    if (outer.length !== 1) return null;
+    return { poly: outer[0], holes: holes.map(h => h.reverse()), flat, all };
+  };
+  const planArea = list => { let a = 0; for (const [v0, , i0, n] of list) for (let i = i0; i < i0 + n; i += 3) { const [p, q, r] = [0, 1, 2].map(k => (idx[i + k] + v0) * 3); a += Math.max(0, ((pos[q] - pos[p]) * (pos[r + 1] - pos[p + 1]) - (pos[q + 1] - pos[p + 1]) * (pos[r] - pos[p])) / 2); } return a; };
+
+  // ---- Levels, materials and types ----
+
+  const low = boxIn([...rows.values()].flat()) || [0, 0, 0, 0, 0, 3];
+  const storeys = (model.storeys || []).map(([n, z], i) => [n || 'Level ' + (i + 1), Number.isFinite(z) ? z * FT : 0]);
+  const { mat, v3, start } = seed(doc, { units: units || 'mm', name, levels: storeys.length ? storeys : [['Level 1', low[2]]] });
+  const lv = doc.of('level').slice(), up = lv.slice().sort((a, b) => a.z - b.z);
+  const levelOf = (e, z) => lv[e.s] || up.filter(l => l.z < z + 0.5).pop() || up[0];
+  const topAt = (z0, z1) => up.find(l => l.z > z0 + 0.1 && Math.abs(l.z - z1) < 0.006);
+
+  const made = new Map(), hex = c => '#' + [c & 255, c >> 8 & 255, c >> 16 & 255].map(v => v.toString(16).padStart(2, '0')).join('');
+  const newMat = (n, color, alpha = 1) => { const k = n + '|' + color + '|' + alpha; if (!made.has(k)) made.set(k, doc.add({ cat: 'material', name: n, color, hatch: hatchOf(n), ...(alpha < 0.99 ? { alpha: Math.max(0.1, +alpha.toFixed(2)) } : {}), file: true })); return made.get(k); };
+  const matAt = i => { const m = model.materials?.[i]; return m && newMat(m[0] || 'Material', Number.isInteger(m[1]) ? hex(m[1]) : '#c8c8c4', 1 - (m[2] || 0)); };
+  const matNamed = (n, colour) => { const l = model.materials || [], i = l.findIndex(m => m[0] === n && m[1] === colour), k = i >= 0 ? i : l.findIndex(m => m[0] === n); return k >= 0 ? matAt(k) : 0; };
+  /** The material a row is drawn in. */
+  const matOf = (row, e, filed) => {
+    const [n = '', read] = materials[row[7]] || [], rgb = row[4] & 0xffffff;
+    if (n.startsWith('Layer ')) { const b = model.layers?.[e.id]?.bands?.find(b => b[1] === rgb); return (b && matNamed(b[2], b[1])) || newMat(b?.[2] || 'Layer', hex(rgb), (row[4] >>> 24) / 255); }
+    if (!n || n.startsWith('Category ')) return mat[/^IFC(WINDOW|PLATE)$/.test(e.t) || n === 'Category IFCPLATE' ? 'Glass' : PLAIN[filed] || 'White paint'];
+    if (model.materials?.[row[7]]?.[0] === n) return matAt(row[7]);
+    return matNamed(n, rgb) || newMat(n, read ? hex(rgb) : '#c8c8c4', (row[4] >>> 24) / 255);
+  };
+  /** The rows as the project keeps them, and the materials that cover most of the thing. */
+  const draw = (e, filed) => {
+    const p = [], seen = new Map();
+    let open = false;
+    for (const i of [e.i, ...(pieces.get(e.i) || [])]) for (const r of rows.get(i) || []) { const m = matOf(r, els.get(i), filed); p.push([...r.slice(0, 7), m]); open ||= !!r[8]; seen.set(m, (seen.get(m) || 0) + r[3]); }
+    const most = [...seen].sort((a, b) => b[1] - a[1]).map(m => m[0]), clear = m => (doc.get(m).alpha || 1) < 0.99;
+    return { mesh: { b: key, p, ...(open ? { open } : {}) }, solid: most.filter(m => !clear(m)), glass: most.filter(clear) };
+  };
+
+  const types = new Map();
+  /** The type an element is of, made the first time it is met. */
+  const typeOf = (e, of, group, make) => {
+    const fam = e.fam || param(e, 'Family') || '', typ = e.typ || param(e, 'Type') || '', n = typ || fam || clean(e.n) || 'Type', k = [of, group, fam, n].join('|');
+    let id = types.get(k);
+    if (!id) types.set(k, id = doc.add({ cat: 'type', of, name: n, ...(fam && fam !== n ? { fam } : {}), ...(group ? { group } : {}), ...make(), file: true }));
+    return id;
+  };
+  const clean = n => (n || '').replace(/:\d+$/, '').split(':').pop().trim();
+  /** Layers outside first, or top first, however the file gives them. */
+  const layersOf = (e, thick, filed) => {
+    const bands = model.layers?.[e.id]?.bands, s = model.layerSets?.[e.ls]?.layers;
+    let l = bands ? bands.map(([w, c, n]) => ({ m: matNamed(n, c) || newMat(n || 'Layer', Number.isInteger(c) ? hex(c) : '#c8c8c4'), t: w * FT, n }))
+      : s ? s.map(([m, w, n]) => ({ m: matAt(m) || mat[PLAIN[filed]], t: w * FT, n: n || model.materials?.[m]?.[0] || '' })) : [];
+    l = l.filter(y => y.t > 2e-4);
+    if (!l.length) return [{ m: matAt(e.m) || mat[PLAIN[filed]] || mat['White paint'], t: Math.max(0.005, thick || 0.2), role: 'structure' }];
+    const says = y => /\bair\b/i.test(y.n) ? 'air' : /insul|batt|mineral wool/i.test(y.n) ? 'insulation' : '', core = l.filter(y => !says(y)).sort((a, b) => b.t - a.t)[0];
+    return l.map(y => { const role = y === core ? 'structure' : says(y); return { m: y.m, t: y.t, ...(role ? { role } : {}) }; });
+  };
+  const sum = l => l.reduce((s, y) => s + y.t, 0), median = l => l.slice().sort((a, b) => a - b)[l.length >> 1];
+
+  // ---- One kind at a time ----
+
+  const out = [], walls = [], props = {}, counts = {};
+  /** Common to everything that came from the file. */
+  const base = (e, cat, z0) => { const l = levelOf(e, z0), note = param(e, 'Comments'), d = z0 - l.z; return { cat, level: l.id, src: [key, e.id || String(e.i)], ...(note ? { note: String(note) } : {}), off: Math.abs(d) < 5e-5 ? 0 : d }; };
+  const keep = (e, el, mesh) => { const id = doc.add({ ...el, mesh }), k = el.cat === 'component' ? doc.get(el.type).group : el.cat; out.push([id, e]); counts[k] = (counts[k] || 0) + 1; return id; };
+  /** Base and top the way walls and columns say them. */
+  const stand = (el, z0, z1) => { const { off, ...r } = el, t = topAt(z0, z1); return { ...r, ...(off ? { base: off } : {}), ...(t ? { top: t.id } : { h: z1 - z0 }) }; };
+
+  function wall(e, list, filed) {
+    const info = model.layers?.[e.id], n = info?.out && Math.hypot(...info.out) > 0.5 ? unit(info.out) : null, curtain = e.t === 'IFCCURTAINWALL' || /curtain/i.test(e.fam || '');
+    const about = pieces.get(e.i)?.map(i => els.get(i)) || [], d = draw(e, filed), box0 = boxIn(list), z0 = box0[2], z1 = box0[5];
+    let u = null, T = info ? sum(info.bands.map(b => ({ t: b[0] * FT }))) : model.layerSets?.[e.ls] ? sum(model.layerSets[e.ls].layers.map(l => ({ t: l[1] * FT }))) : 0;
+    if (n) u = [n[1], -n[0]];
+    else if (e.at && e.rot !== undefined || e.at && e.ex) { const r = e.rot || 0, a = [Math.cos(r), Math.sin(r)], b = boxIn(list, [0, 0], a), w = b[3] - b[0], t = b[4] - b[1]; u = (T && !curtain ? Math.abs(t - T) <= Math.abs(w - T) : w >= t) ? a : left(a); }
+    let b = u && boxIn(list, [0, 0], u);
+    if (!b || (b[4] - b[1] > Math.max(T, 0.05) * 1.5 + 0.12)) { const r = runs(list); if (r) { const bb = boxIn(list, [0, 0], r.u); if (!b || bb[4] - bb[1] < (b[4] - b[1]) * 0.7) { u = r.u; b = bb; if (n && dot(left(u), n) < 0) { u = mul(u, -1); b = boxIn(list, [0, 0], u); } } } }
+    const deep = b[4] - b[1], long = b[3] - b[0], type = typeOf(e, 'wall', undefined, () => {
+      if (curtain) {
+        const panes = about.filter(p => p.t === 'IFCPLATE' && p.bb), bars = about.filter(p => p.t === 'IFCMEMBER' && p.bb), wide = p => Math.max(p.bb[3] - p.bb[0], p.bb[4] - p.bb[1]) * FT, thin = p => Math.min(p.bb[3] - p.bb[0], p.bb[4] - p.bb[1], p.bb[5] - p.bb[2]) * FT, mull = bars.length ? Math.max(0.02, median(bars.map(thin))) : 0.05;
+        return { kind: 'curtain', use: 'exterior', u: panes.length ? Math.max(0.2, median(panes.map(wide)) + mull) : 1.5, v: panes.length ? Math.max(0.2, median(panes.map(p => (p.bb[5] - p.bb[2]) * FT)) + mull) : 1.5, mull, deep: Math.min(0.4, Math.max(0.05, deep)), glass: d.glass[0] || mat.Glass, frame: d.solid[0] || mat['Aluminium, dark'] };
+      }
+      const layers = layersOf(e, T || deep, filed), outside = param(e, 'IsExternal') ?? !/interior|partition|internal/i.test(e.typ || '');
+      return { kind: 'basic', use: outside ? 'exterior' : 'interior', layers };
+    });
+    const t = curtain ? deep : T || sum(doc.get(type).layers), el = stand(base(e, 'wall', z0), z0, z1), mark = param(e, 'Mark');
+    if (mark) el.mark = String(mark);
+    // Bent, leaning or stepped in plan: kept as it is, since nothing here draws one.
+    if (deep > t * 1.6 + 0.1 || long < 0.05) { keep(e, { ...el, type }, { ...d.mesh, q: { length: ((param(e, 'Length') || 0) * FT) || long } }); return; }
+    const m = (b[1] + b[4]) / 2, at = s => mad(mul(u, s), left(u), m);
+    walls.push({ e, el: { ...el, type, a: at(b[0]), b: at(b[3]), ...(Math.abs(t - (curtain ? doc.get(type).deep : sum(doc.get(type).layers))) > 0.0015 ? { thick: t } : {}) }, d, t, z0, z1 });
+  }
+
+  function flat(e, list, cat) {
+    const b = boxIn(list), d = draw(e, cat), layers = layersOf(e, (e.ex?.h || 0) * FT || b[5] - b[2], cat), type = typeOf(e, cat, undefined, () => ({ layers })), under = cat !== 'floor', z = under ? b[2] : b[5];
+    const el = base(e, cat, z), most = Math.max(...list.map(r => planArea([r]))), thick = sum(doc.get(type).layers);
+    let o = outlineAt(list, z, !under);
+    // All of it has to be at that height, or it steps or slopes.
+    if (o) { const [x0, y0, x1, y1] = bounds(o.poly); if (most > o.flat * 1.02 || x0 - b[0] > 0.01 || y0 - b[1] > 0.01 || b[3] - x1 > 0.01 || b[4] - y1 > 0.01) o = null; }
+    else if (e.at && e.ex?.poly?.length > 2 && Math.abs(b[5] - b[2] - thick) < 0.005) {
+      const at = pt(e.at), r = e.rot || 0, c = Math.cos(r), n = Math.sin(r), W = p => [at[0] + (p[0] * c - p[1] * n) * FT, at[1] + (p[0] * n + p[1] * c) * FT], ring = l => { const q = tidy(l.map(W), 1e-3); return area(q) < 0 ? q.reverse() : q; };
+      o = { poly: ring(e.ex.poly), holes: [...(e.ex.voids || []), ...(model.openings || []).filter(h => h.plan && h.host === e.i).map(h => h.plan)].map(ring).filter(h => h.length > 2) };
+    }
+    if (o && o.poly.length > 2 && o.poly.length < 400) keep(e, { ...el, type, poly: o.poly, ...(o.holes.length ? { holes: o.holes } : {}), ...(cat === 'roof' ? { form: 'flat', slope: 0, overhang: 0, gables: [] } : {}) }, d.mesh);
+    else keep(e, { ...el, type }, { ...d.mesh, q: { area: most } });
+  }
+
+  function hosted(e, list, cat) {
+    const at = e.at ? pt(e.at) : null, r = e.rot || 0, u = [Math.cos(r), Math.sin(r)], d = draw(e, cat), box = list.length ? boxIn(list) : null;
+    const c = at && e.cut ? mad(mad(at, u, e.cut[2] * FT), left(u), e.cut[3] * FT) : at || [(box[0] + box[3]) / 2, (box[1] + box[4]) / 2];
+    const z = (at ? at[2] : box[2]) + (e.cut?.[4] ? e.cut[4][0] * FT : 0), mark = cat === 'window' ? param(e, 'Mark', 'Type Mark') : param(e, 'Mark');
+    const w = walls.find(w => w.e.i === whole(e.host)) || nearWall(c, z, u), dir = w && unit(sub(w.el.b, w.el.a)), along = !w || Math.abs(dot(dir, u)) > 0.7;
+    const W = (e.size?.[0] || (along ? e.cut?.[0] ?? e.ex?.w : e.cut?.[1] ?? e.ex?.d) || 0) * FT || (box ? (() => { const b = boxIn(list, [0, 0], dir || u); return b[3] - b[0]; })() : 0.9);
+    const H = (e.size?.[1] || e.cut?.[4]?.[1] || e.ex?.h || 0) * FT || (box ? box[5] - box[2] : 2.1), says = (e.fam || '') + ' ' + (e.typ || '') + ' ' + (e.n || '');
+    const type = typeOf(e, cat, undefined, () => cat === 'door' ? { shape: doorShape(says, W), w: W, h: H, frame: d.solid[1] || d.solid[0] || mat['White paint'], panel: d.solid[0] || mat['White paint'], glass: d.glass[0] || mat.Glass, ...(d.glass.length ? { glazed: true } : {}) }
+      : { shape: /double.?hung|\bsash\b/i.test(says) ? 'hung' : /slid/i.test(says) ? 'slider' : /awning|hopper/i.test(says) ? 'awning' : /casement/i.test(says) ? 'casement' : 'fixed', w: W, h: H, sill: w ? Math.max(0, z - lv.find(l => l.id === w.el.level).z) : 0.9, frame: d.solid[0] || mat['White paint'], glass: d.glass[0] || mat.Glass });
+    const t = doc.get(type), el = { ...base(e, cat, z), type, ...(mark !== undefined ? { mark: String(mark) } : {}), ...(Math.abs(W - t.w) > 0.001 ? { w: W } : {}), ...(Math.abs(H - t.h) > 0.001 ? { h: H } : {}) };
+    delete el.off;
+    if (w) { const { level, ...rest } = el; void level; keep(e, { ...rest, host: w.id, d: dot(sub(c, w.el.a), dir), sill: z - doc.z(w.el.level) }, d.mesh); } else keep(e, { ...el, at: [c[0], c[1]], rot: r }, d.mesh);
+  }
+  const doorShape = (s, w) => /overhead|garage|roll(ing|er)|sectional/i.test(s) ? 'garage' : /bi-?fold/i.test(s) ? 'bifold' : /pocket/i.test(s) ? 'pocket' : /slid|bypass|patio/i.test(s) ? 'sliding' : /opening|cased/i.test(s) ? 'cased' : /double|pair/i.test(s) || w > 1.35 ? 'double' : 'single';
+
+  function column(e, list) {
+    const at = e.at && pt(e.at), r = e.rot || 0, u = [Math.cos(r), Math.sin(r)], d = draw(e, 'column'), b = at && boxIn(list, at, u), z = boxIn(list), x = e.ex, W = b ? b[3] - b[0] : 0, D = b ? b[4] - b[1] : 0, I = x?.shape?.IShape;
+    const upright = b && W < (z[5] - z[2]) * 1.5 && (!x || (W < x.w * FT * 1.6 + 0.05 && D < x.d * FT * 1.6 + 0.05));
+    const type = typeOf(e, 'column', undefined, () => ({ shape: I ? 'i' : x?.r || x?.shape?.CircleHollow ? 'round' : 'rect', w: W || 0.3, d: D || 0.3, ...(I ? { web: (own(e, 'SectionWebThickness') || I.web_thickness_feet || 0.03) * FT, flange: (own(e, 'SectionFlangeThickness') || I.flange_thickness_feet || 0.05) * FT } : {}), m: d.solid[0] || mat.Concrete, use: e.t === 'IFCCOLUMN' && /structural/i.test(param(e, 'Category') || '') ? 'structural' : 'architectural' }));
+    const el = { ...stand(base(e, 'column', z[2]), z[2], z[5]), type, ...(param(e, 'Mark') ? { mark: String(param(e, 'Mark')) } : {}) };
+    if (!upright) { keep(e, el, { ...d.mesh, q: { length: z[5] - z[2] } }); return; }
+    keep(e, { ...el, at: mad(mad(at, u, (b[0] + b[3]) / 2), left(u), (b[1] + b[4]) / 2), rot: r }, d.mesh);
+  }
+
+  function beam(e, list) {
+    const r = runs(list), d = draw(e, 'beam'), z = boxIn(list), b = r && boxIn(list, [0, 0], r.u), I = own(e, 'SectionShape') === 'I', w = (own(e, 'SectionWidth') || 0) * FT || (b ? b[4] - b[1] : 0.2);
+    const tops = b && [b[0], b[3]].map(s => { let t = -Infinity; for (const [v0, vn] of list) for (let i = v0 * 3; i < (v0 + vn) * 3; i += 3) if (Math.abs(pos[i] * r.u[0] + pos[i + 1] * r.u[1] - s) < Math.max(0.02, (b[3] - b[0]) * 0.03)) t = Math.max(t, pos[i + 2]); return t; });
+    const straight = b && b[3] - b[0] > 2 * (b[4] - b[1]) && b[4] - b[1] < w * 1.6 + 0.05 && tops.every(Number.isFinite), pitch = straight ? Math.abs(tops[0] - tops[1]) : 0, h = (own(e, 'SectionDepth') || 0) * FT || z[5] - z[2] - pitch;
+    const type = typeOf(e, 'beam', undefined, () => ({ shape: I ? 'i' : 'rect', w: Math.max(0.02, w), h: Math.max(0.02, h), ...(I ? { web: (own(e, 'SectionWebThickness') || 0.03) * FT, flange: (own(e, 'SectionFlangeThickness') || 0.05) * FT } : {}), m: d.solid[0] || mat.Steel }));
+    const el = { ...base(e, 'beam', z[5]), type, ...(param(e, 'Mark') ? { mark: String(param(e, 'Mark')) } : {}) };
+    if (!straight) { keep(e, el, { ...d.mesh, q: { length: ((own(e, 'AxisLength') || 0) * FT) || (r ? r.s : 0) } }); return; }
+    const m = (b[1] + b[4]) / 2, at = s => mad(mul(r.u, s), left(r.u), m), hi = Math.max(...tops);
+    keep(e, { ...el, a: at(b[0]), b: at(b[3]), ...(pitch > 0.005 ? { za: tops[0] - hi, zb: tops[1] - hi } : {}) }, d.mesh);
+  }
+
+  function loose(e, list, group) {
+    const r = e.rot || 0, u = [Math.cos(r), Math.sin(r)], b = boxIn(list, [0, 0], u), d = draw(e, group), size = [b[3] - b[0], b[4] - b[1], b[5] - b[2]].map(v => Math.max(0.01, v)), at = mad(mul(u, (b[0] + b[3]) / 2), left(u), (b[1] + b[4]) / 2);
+    const type = typeOf(e, 'component', group, () => ({ shape: 'box', w: size[0], d: size[1], h: size[2], m: d.solid[0] || d.glass[0] || mat['White paint'], m2: d.solid[1] || d.solid[0] || mat['White paint'] })), t = doc.get(type);
+    keep(e, { ...base(e, 'component', b[2]), type, at, rot: r, ...(Math.abs(size[0] - t.w) > 0.01 || Math.abs(size[1] - t.d) > 0.01 ? { size: [size[0], size[1]] } : {}), ...(param(e, 'Mark') ? { mark: String(param(e, 'Mark')) } : {}) }, d.mesh);
+  }
+
+  function lump(e, list, cat) { // stairs and railings: always as drawn
+    const b = boxIn(list), d = draw(e, cat), m = d.solid[0] || mat[PLAIN[cat]], n = (k, f) => { const v = param(e, k); return typeof v === 'number' ? v * FT : f; };
+    const type = typeOf(e, cat, undefined, () => cat === 'stair' ? { rise: n('RiserHeight', 0.18), going: n('TreadLength', 0.28), w: 1.1, m, side: d.solid[1] || m, open: false } : { h: Math.min(1.4, Math.max(0.3, n('Height', 1))), infill: d.glass.length ? 'glass' : 'balusters', m, rail: d.solid[1] || m, ...(d.glass.length ? { glass: d.glass[0] } : {}) });
+    const { off, ...el } = base(e, cat, b[2]), t = cat === 'stair' && topAt(b[2], b[5]);
+    keep(e, { ...el, type, ...(off ? { [cat === 'stair' ? 'base' : 'off']: off } : {}), ...(t ? { top: t.id } : cat === 'stair' ? { h: b[5] - b[2] } : {}) }, { ...d.mesh, q: cat === 'stair' ? { risers: param(e, 'NumberOfRiser'), riser: n('RiserHeight'), going: n('TreadLength') } : { length: n('Length') } });
+  }
+
+  // ---- Walls first, since doors and rooms are found by them ----
+
+  const jobs = [], all = model.elements.filter(e => !into.has(e.i)), none = [];
+  for (const e of all) {
+    const k = kindOf(e), list = rowsOf(e);
+    if (k.cat === 'room') jobs.push([3, e, k, list]);
+    else if (!list.length) none.push(e);
+    else jobs.push([k.cat === 'wall' ? 0 : HOSTED.has(k.cat) ? 1 : 2, e, k, list]);
+  }
+  jobs.sort((a, b) => a[0] - b[0]);
+  let step = 0;
+  const go = job => { if (++step % 200 === 0) tell(step, jobs.length); return job; };
+  for (const job of jobs) if (job[0] === 0) { const [, e, , list] = go(job); wall(e, list, 'wall'); }
+  heal(walls);
+  const near = new Grid(3);
+  for (const w of walls) { w.id = keep(w.e, w.el, w.d.mesh); const [x0, y0, x1, y1] = bounds([w.el.a, w.el.b]), g = w.t / 2 + 0.15; near.add([x0 - g, y0 - g, x1 + g, y1 + g], w); }
+  /** The wall a door or window with no host is standing in, such as a door in a curtain wall. */
+  function nearWall(p, z, u) {
+    let best = null, far = Infinity;
+    for (const w of near.near([p[0], p[1], p[0], p[1]])) {
+      const { a, b } = w.el, d = unit(sub(b, a)), n = Math.abs(cross(d, sub(p, a))), s = dot(sub(p, a), d);
+      if (Math.abs(cross(d, u)) > 0.12 || n > w.t / 2 + 0.12 || s < 0 || s > dist(a, b) || z < w.z0 - 0.3 || z > w.z1) continue;
+      if (n < far) { far = n; best = w; }
+    }
+    return best;
+  }
+  // Holes nothing fills are openings, so that a wall built afresh keeps them.
+  const hole = doc.types('opening')[0];
+  const opens = [];
+  for (const o of model.openings || []) {
+    const e = els.get(o.host), w = o.ring && !o.recess && e?.at && walls.find(w => w.e.i === whole(o.host));
+    if (!w) continue;
+    const at = pt(e.at), t = (e.rot || 0) + (o.turn || 0), u = [Math.cos(t), Math.sin(t)], dir = unit(sub(w.el.b, w.el.a)), [x0, y0, x1, y1] = bounds(o.ring).map(v => v * FT), c = mad(at, u, (x0 + x1) / 2), d = dot(sub(c, w.el.a), dir);
+    if (x1 - x0 > 0.02 && y1 - y0 > 0.02 && d > 0 && d < dist(w.el.a, w.el.b)) opens.push([w, d, x1 - x0, y1 - y0, at[2] + y0, o.by]);
+  }
+  for (const job of jobs) if (job[0] === 1) { const [, e, k, list] = go(job); hosted(e, list, k.cat); }
+  for (const [w, d, W, H, z, by] of opens) {
+    const s = z - doc.z(w.el.level), taken = [...HOSTED].some(c => doc.of(c).some(h => h.host === w.id && Math.abs(h.d - d) < (W + (h.w || doc.typeOf(h).w)) / 2 - 0.02 && Math.abs(h.sill - s) < H));
+    if (!taken) { doc.add({ cat: 'opening', type: hole.id, host: w.id, d, sill: s, w: W, h: H, src: [key, by || w.e.id || ''] }); counts.opening = (counts.opening || 0) + 1; }
+  }
+  for (const job of jobs) if (job[0] === 2) {
+    const [, e, k, list] = go(job);
+    if (k.cat === 'component') loose(e, list, k.group);
+    else if (k.cat === 'column') column(e, list);
+    else if (k.cat === 'beam') beam(e, list);
+    else if (k.cat === 'stair' || k.cat === 'railing') lump(e, list, k.cat);
+    else flat(e, list, k.cat);
+  }
+
+  // ---- Settle each shape to where its element stands ----
+
+  const M = Object.assign(Object.create(Model.prototype), { doc, nets: new Map(), hosted: new Map() });
+  for (const c of HOSTED) for (const h of doc.of(c)) { const l = M.hosted.get(h.host); l ? l.push(h) : M.hosted.set(h.host, [h]); }
+  for (const [id, e] of out) {
+    const el = doc.get(id), now = M.stance(el), native = now || el.a || el.poly, t = doc.get(el.type);
+    const mesh = { ...el.mesh, ...(now ? { o: now } : { z: M.z(el) }), ...(native ? { k: M.stamp(el) } : {}) };
+    doc.set(id, { mesh });
+    if (now && t && !t.proto) doc.set(t.id, { proto: { b: mesh.b, p: mesh.p, o: mesh.o, k: mesh.k, ...(mesh.open ? { open: true } : {}) } });
+    if (e.ps) { const l = sayings(e); if (l.length) props[el.src[1]] = l; }
+  }
+
+  // ---- Rooms ----
+
+  M.lines = new Map(doc.of('wall').filter(w => w.a).map(w => [w.id, M.wallLine(w)]));
+  const spare = new Set();
+  for (const job of jobs) if (job[0] === 3) {
+    const [, e] = go(job);
+    if (!/room/i.test(own(e, 'SpaceKind') || 'room')) continue; // areas and engineers' spaces lie over the rooms
+    const r = e.rot || 0, c = Math.cos(r), s = Math.sin(r), at = e.at && pt(e.at), x = e.ex, W = (p => [at[0] + (p[0] * c - p[1] * s) * FT, at[1] + (p[0] * s + p[1] * c) * FT]), sq = x && !x.poly && x.w && [[-x.w / 2, -x.d / 2], [x.w / 2, -x.d / 2], [x.w / 2, x.d / 2], [-x.w / 2, x.d / 2]];
+    let poly = at && x && (x.poly || sq) ? tidy((x.poly || sq).map(W), 1e-3) : null;
+    if (poly && poly.length < 3) poly = null;
+    if (!at && !poly) continue;
+    if (poly && area(poly) < 0) poly.reverse();
+    const holes = (x?.voids || []).map(v => tidy(v.map(W), 1e-3)).filter(v => v.length > 2), l = levelOf(e, at ? at[2] : 0), p = at && (!poly || inside(at, poly)) && !holes.some(h => inside(at, h)) ? [at[0], at[1]] : pole(poly, holes);
+    const live = M.regionAt(p, l.id), A = poly && Math.abs(area(poly)) - holes.reduce((a, h) => a + Math.abs(area(h)), 0), same = live && (!poly || Math.abs(live.area - A) < A * 0.05);
+    if (!same && !poly) { spare.add(e.i); continue; }
+    const id = doc.add({ cat: 'room', level: l.id, at: p, name: String(e.room || clean(e.n) || 'Room').replace(new RegExp('\\s+' + (e.num || '\\b\\B') + '$'), ''), number: String(e.num || param(e, 'Number') || ''), ...(x?.h > 1 ? { h: x.h * FT } : {}), ...(same ? {} : { poly, ...(holes.length ? { holes } : {}), fixed: true }), src: [key, e.id || String(e.i)] });
+    counts.room = (counts.room || 0) + 1;
+    const ps = e.ps && sayings(e);
+    if (ps?.length) props[doc.get(id).src[1]] = ps;
+  }
+
+  // Seed materials nothing uses only crowd the list.
+  const used = new Set();
+  for (const e of doc.els.values()) if (e.cat === 'type') { for (const y of e.layers || []) used.add(y.m); for (const k of ['m', 'm2', 'frame', 'panel', 'glass', 'side', 'rail']) used.add(e[k]); } else if (e.mesh) for (const p of e.mesh.p) used.add(p[7]);
+  for (const id of Object.values(mat)) if (!used.has(id)) doc.remove(id);
+  doc.seen.clear();
+  tell(jobs.length, jobs.length);
+  return { doc, blob: { pos, idx, edge, props }, counts, start: v3 || start, none: none.length, spare: spare.size };
+}
+
+/** What the file says about an element, without what the reader notes for itself. */
+function sayings(e) {
+  const skip = new Set(['RevitClass', 'FamilyName', 'TypeName', 'LevelElementId', 'AxisLength', 'SpaceKind', 'SectionShape', 'SectionWidth', 'SectionDepth', 'SectionWebThickness', 'SectionFlangeThickness', 'Category', 'Family', 'Family and Type', 'Type', 'Type Id']);
+  const out = [], seen = new Set();
+  for (const [n, list] of e.ps) {
+    const l = list.filter(([k, v]) => { const s = k + '|' + JSON.stringify(v); return !skip.has(k) && v && v[1] !== '' && v[1] !== null && !seen.has(s) && seen.add(s); });
+    if (l.length) out.push([n === 'RvtElementRecordGeometry' ? 'Type' : n.replace(/^(Pset|Qto)_/, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/ Base Quantities$/, ' quantities').replace(/ Common$/, ''), l]);
+  }
+  return out;
+}
+
+/**
+ * Bring wall ends together. The file stops each wall at the face of the one it
+ * meets; here its line runs on to the other's, which is what joins and rooms
+ * are worked out from.
+ */
+export function heal(walls) {
+  const grid = new Grid(4), reach = w => w.t + 0.1;
+  for (const w of walls) { w.a = w.el.a; w.b = w.el.b; const [x0, y0, x1, y1] = bounds([w.a, w.b]), g = reach(w); grid.add([x0 - g, y0 - g, x1 + g, y1 + g], w); }
+  for (const w of walls) {
+    const d = unit(sub(w.b, w.a)), g = reach(w);
+    for (const k of ['a', 'b']) {
+      const p = w[k], o = k === 'a' ? mul(d, -1) : d;
+      let best = null;
+      for (const v of grid.near([p[0] - g, p[1] - g, p[0] + g, p[1] + g])) {
+        if (v === w || Math.min(w.z1, v.z1) - Math.max(w.z0, v.z0) < 0.3) continue;
+        const L = dist(v.a, v.b), e = unit(sub(v.b, v.a)), s = Math.abs(cross(d, e)), c = Math.abs(dot(d, e));
+        if (s < 0.15) { for (const q of [v.a, v.b]) if (dist(p, q) < 0.025 && Math.abs(cross(d, sub(q, p))) < 0.002 && !best) best = { p: lerp(p, q, 0.5), k: 0.02 }; continue; }
+        const x = lineX(p, o, v.a, e), to = (v.t / 2 + w.t / 2 * c) / s + 0.06, over = (w.t / 2 + v.t / 2 * c) / s + 0.06;
+        if (!x || Math.abs(x.t) > to || x.s < -over || x.s > L + over) continue;
+        if (!best || Math.abs(x.t) < best.k) best = { p: x.p, k: Math.abs(x.t) };
+      }
+      if (best) w[k + 1] = best.p;
+    }
+  }
+  for (const w of walls) {
+    const a = w.a1 || w.a, b = w.b1 || w.b;
+    if (dist(a, b) > 0.05 && dot(sub(b, a), sub(w.b, w.a)) > 0) w.el = { ...w.el, a, b };
+    delete w.a; delete w.b; delete w.a1; delete w.b1;
+  }
+}

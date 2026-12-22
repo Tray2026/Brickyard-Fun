@@ -5,7 +5,7 @@ import { angle, area, bounds, ccw, dist, dot, inside, left, mad, perimeter, sub,
 import { neighbours, solveJoins } from './joins.js';
 import { network, outlines, regionAt, regions } from './regions.js';
 import { profileUnder, roofShape } from './roofs.js';
-import { FILL, Mesh, PLANONLY, paint, rgba, volumeOf } from './mesh.js';
+import { FILL, Mesh, PLANONLY, SHEET, paint, rgba, volumeOf } from './mesh.js';
 import { buildWall } from './build/walls.js';
 import { buildCurtain, buildDoor, buildOpening, buildWindow } from './build/openings.js';
 import { buildRoof, buildSlab, gridLines } from './build/slabs.js';
@@ -16,6 +16,12 @@ import { categoryOf } from './catalog.js';
 const r4 = v => Math.round(v * 1e4), ring4 = r => r.map(p => r4(p[0]) + ',' + r4(p[1])).join(' ');
 export const HOSTED = new Set(['door', 'window', 'opening']);
 const SOLID = new Set(['wall', 'door', 'window', 'opening', 'floor', 'ceiling', 'roof', 'column', 'beam', 'stair', 'railing', 'component', 'room']);
+
+/** The move that takes something standing at `o` to where it stands `n`: [shift, turn, mirrored]. */
+function pose(o, n) {
+  const m = o[4] * n[4] * o[5] * n[5] < 0, r = (m ? n[3] + o[3] : n[3] - o[3]) + (o[5] * n[5] < 0 ? Math.PI : 0), c = Math.cos(r), s = Math.sin(r), x = m ? -o[0] : o[0];
+  return [[n[0] - (x * c - o[1] * s), n[1] - (x * s + o[1] * c), n[2] - o[2]], r, m];
+}
 
 export class Model {
   constructor(doc) {
@@ -169,8 +175,10 @@ export class Model {
   signature(e, hosted) {
     const t = this.doc.typeOf(e);
     let s = this.uid(e) + '|' + this.uid(t) + '|' + (this.matRev || 0) + '|' + r4(this.doc.z(e.level));
-    if (e.mesh) return s;
     if (e.top) s += '|' + r4(this.doc.z(e.top));
+    if (e.mesh && !HOSTED.has(e.cat)) {
+      if (e.mesh.k === undefined ? !(e.cat === 'floor' && e.poly) || !this.wells(e).length : e.mesh.k === this.stamp(e, hosted)) return s + '|as drawn';
+    }
     if (e.cat === 'wall') {
       const f = this.feet.get(e.id);
       if (!f) return s + '|none';
@@ -190,7 +198,8 @@ export class Model {
   layers(t) { return (t.layers || [{ t: 0.2 }]).map(y => ({ m: this.P(y.m), t: y.t })); }
 
   build(e, hosted) {
-    if (e.mesh) return this.imported(e);
+    const came = this.asDrawn(e, hosted);
+    if (came) return came;
     const { doc, P } = this, t = doc.typeOf(e), M = new Mesh();
     switch (e.cat) {
       case 'wall': {
@@ -249,18 +258,59 @@ export class Model {
     return { parts: [g], box: g.box, room: true };
   }
 
-  /** An imported element keeps the mesh it came with, moved and turned if need be. */
-  imported(e) {
-    const { b, p, t, r, m } = e.mesh, blob = this.doc.blobs.get(b);
+  // ---- Shapes that came from a file ----
+  // An imported element carries `mesh`: {b, p} say which triangles, each part of p being
+  // [first vertex, vertices, first index, indices, colour, first line end, line ends, material]. Then
+  //   o        where the element stood (see stance), for things placed at a point
+  //   z        its base height then, so it goes up and down with its level
+  //   t, r, m  how far it has been moved, turned and mirrored since, for the rest
+  //   k        what must stay the same for the shape still to be true (see stamp)
+  //   open     its faces leave gaps, so it has no inside to fill or volume to give
+  // A type may have one too, `proto`, and new elements of it are drawn from that.
+
+  /** Where something placed at a point is standing: x, y, z, turn, and which ways it is flipped. */
+  stance(e) {
+    const fx = e.flipX ? -1 : 1, fy = e.flipY ? -1 : 1;
+    if (HOSTED.has(e.cat)) { const p = this.place(e); return p && [p.at[0], p.at[1], p.z, p.turn, fx, fy]; }
+    return (e.cat === 'component' || e.cat === 'column') && e.at ? [e.at[0], e.at[1], this.z(e), e.rot || 0, fx, 1] : null;
+  }
+  /**
+   * What an imported shape depends on: its type's make-up, its height and what is cut in it. When that no longer
+   * says what it said at import, the shape is out of date and the element is built afresh.
+   */
+  stamp(e, hosted = this.hosted.get(e.id) || []) {
+    const n = v => Math.round(v * 1e3) || 0, t = this.doc.typeOf(e), z = this.z(e);
+    const s = t.layers ? t.layers.map(y => y.m + ':' + n(y.t)).join() : ['w', 'h', 'd', 'u', 'v', 'mull', 'deep'].map((k, i) => n((i < 2 && HOSTED.has(e.cat) && e[k]) || t[k] || 0)).join();
+    if (e.cat === 'wall') return `${s}|${n(this.topOf(e) - z)}|${e.a ? this.openingsOf(e, hosted).map(o => [o.s0, o.s1, o.z0 - z, o.z1 - z].map(n).join()).sort().join(' ') : ''}`;
+    return e.cat === 'column' ? `${s}|${n(this.topOf(e) - z)}` : s;
+  }
+  /** The shape an element came with, stood where it is now; null if it has none or it no longer fits. */
+  asDrawn(e, hosted) {
+    const t = this.doc.typeOf(e), g = e.mesh || t.proto;
+    if (!g) return null;
+    const now = this.stance(e);
+    if ((!e.mesh && !now) || (g.k !== undefined && g.k !== this.stamp(e, hosted))) return null;
+    if (e.cat === 'floor' && e.poly && this.wells(e).length) return null;
+    if (now && g.o) return this.meshParts(g, ...pose(g.o, now));
+    const [x, y, z] = g.t || [0, 0, 0];
+    return this.meshParts(g, [x, y, z + (g.z === undefined ? 0 : this.z(e) - g.z)], g.r || 0, !!g.m);
+  }
+  /** The shape a type came with, stood at the origin and facing as it was made. */
+  protoOf(t) { return t.proto && this.meshParts(t.proto, ...pose(t.proto.o || [0, 0, 0, 0, 1, 1], [0, 0, 0, 0, 1, 1])); }
+  /** Triangles from the file, moved by t after being mirrored (x) and turned by r. */
+  meshParts({ b, p, open }, t = [0, 0, 0], r = 0, m = false) {
+    const blob = this.doc.blobs.get(b);
     if (!blob) return null;
-    const parts = [], box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
-    const c = Math.cos(r || 0), s = Math.sin(r || 0), move = t || r || m ? src => { const o = new Float32Array(src.length), [tx, ty, tz] = t || [0, 0, 0]; for (let i = 0; i < src.length; i += 3) { const x = m ? -src[i] : src[i], y = src[i + 1]; o[i] = x * c - y * s + tx; o[i + 1] = x * s + y * c + ty; o[i + 2] = src[i + 2] + tz; } return o; } : src => src;
-    for (const [v0, vn, i0, n, rgb, e0, en] of p) {
-      const pos = move(blob.pos.subarray(v0 * 3, (v0 + vn) * 3)), idx = m ? turnOver(blob.idx.subarray(i0, i0 + n)) : blob.idx.subarray(i0, i0 + n), clear = rgb >>> 24 < 250;
+    const parts = [], box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity], c = Math.cos(r), s = Math.sin(r), [tx, ty, tz] = t;
+    const still = !m && Math.abs(s) < 1e-9 && c > 0 && Math.hypot(tx, ty, tz) < 1e-7;
+    const move = still ? src => src : src => { const o = new Float32Array(src.length); for (let i = 0; i < src.length; i += 3) { const x = m ? -src[i] : src[i], y = src[i + 1]; o[i] = x * c - y * s + tx; o[i + 1] = x * s + y * c + ty; o[i + 2] = src[i + 2] + tz; } return o; };
+    for (const [v0, vn, i0, n, own, e0, en, mat] of p) {
+      const pos = move(blob.pos.subarray(v0 * 3, (v0 + vn) * 3)), idx = m ? turnOver(blob.idx.subarray(i0, i0 + n)) : blob.idx.subarray(i0, i0 + n);
+      const { c: rgb, h: hatch, clear } = mat && this.doc.has(mat) ? this.P(mat) : { c: own, h: 0, clear: own >>> 24 < 250 };
       for (let i = 0; i < pos.length; i++) { const k = i % 3, v = pos[i]; if (v < box[k]) box[k] = v; if (v > box[k + 3]) box[k + 3] = v; }
-      parts.push({ pos, col: rgb, fl: 0, idx: clear ? NONE : idx, tk: null, glass: clear ? idx : NONE, edge: move(blob.edge.subarray(e0 * 3, (e0 + en) * 3)), ef: 0 });
+      parts.push({ pos, col: rgb, fl: hatch << 3 | (open ? SHEET : 0), idx: clear ? NONE : idx, tk: null, glass: clear ? idx : NONE, edge: move(blob.edge.subarray(e0 * 3, (e0 + en) * 3)), ef: 0 });
     }
-    return parts.length && box[0] < Infinity ? { parts, box } : null;
+    return parts.length && box[0] < Infinity ? { parts, box, came: true, open: !!open } : null;
   }
 
   // ---- Rooms and outlines ----
@@ -274,7 +324,7 @@ export class Model {
     if (!n) this.nets.set(level, n = network(this.wallsAt(level).filter(w => this.doc.get(w.id).bounding !== false), this.doc.of('separator').filter(s => s.level === level)));
     return n;
   }
-  regionOf(e) { return e.poly && e.mesh ? { poly: e.poly, holes: e.holes || [], area: Math.abs(area(e.poly)), perimeter: perimeter(e.poly) } : regionAt(e.at, this.net(e.level)) || (e.poly ? { poly: ccw(e.poly), holes: [], area: Math.abs(area(e.poly)), perimeter: perimeter(e.poly) } : null); }
+  regionOf(e) { return e.poly && e.fixed ? { poly: e.poly, holes: e.holes || [], area: Math.abs(area(e.poly)), perimeter: perimeter(e.poly) } : regionAt(e.at, this.net(e.level)) || (e.poly ? { poly: ccw(e.poly), holes: [], area: Math.abs(area(e.poly)), perimeter: perimeter(e.poly) } : null); }
   regionAt(p, level) { return regionAt(p, this.net(level)); }
   regionsOn(level) { return regions(this.net(level)); }
   /** The building's outlines on a level, to the outside faces of its walls, or along their middles. */
@@ -288,21 +338,22 @@ export class Model {
 
   volume(id) {
     const g = this.geo.get(id);
-    if (!g || g.room) return 0;
+    if (!g || g.room || g.open) return 0;
     if (g.vol === undefined) g.vol = Math.abs(g.parts.reduce((s, p) => s + volumeOf(p), 0));
     return g.vol;
   }
   /** Length, area and the like, for the palette and schedules. */
   facts(e) {
     const f = {}, t = this.doc.typeOf(e);
+    if (e.mesh?.q) return { ...e.mesh.q, volume: e.mesh.q.volume ?? this.volume(e.id), ...(t.layers && e.cat === 'wall' ? { width: this.thickness(t) } : {}) };
     switch (e.cat) {
       case 'wall': { f.length = dist(e.a, e.b); f.volume = this.volume(e.id); f.width = e.thick || this.thickness(t); f.area = t.kind === 'curtain' ? f.length * (this.topOf(e) - this.z(e)) : f.volume / f.width; break; }
       case 'floor': case 'ceiling': { const holes = [...(e.holes || []), ...(e.cat === 'floor' ? this.wells(e) : [])]; f.area = Math.abs(area(e.poly)) - holes.reduce((s, h) => s + Math.abs(area(h)), 0); f.perimeter = perimeter(e.poly); f.width = this.thickness(t); f.volume = e.mesh ? this.volume(e.id) : f.area * f.width; break; }
       case 'roof': { if (!e.poly) { f.volume = this.volume(e.id); break; } const s = this.roofOf(e); f.area = Math.abs(area(s.eaves)) * (s.strips ? Math.sqrt(1 + s.slope ** 2) : 1); f.volume = Math.abs(area(s.eaves)) * s.up; f.width = this.thickness(t); break; }
       case 'room': { const r = this.regions.get(e.id); if (r) { f.area = r.area; f.perimeter = r.perimeter; f.volume = r.area * this.roomHeight(e, r); } break; }
-      case 'beam': f.length = Math.hypot(dist(e.a, e.b), (e.zb || 0) - (e.za || 0)); f.volume = this.volume(e.id); break;
+      case 'beam': if (!e.a) break; f.length = Math.hypot(dist(e.a, e.b), (e.zb || 0) - (e.za || 0)); f.volume = this.volume(e.id); break;
       case 'column': f.length = this.topOf(e) - this.z(e); f.volume = this.volume(e.id); break;
-      case 'stair': { if (e.mesh) break; const s = this.stairOf(e); f.risers = s.n; f.riser = s.r; f.going = s.g; break; }
+      case 'stair': { if (!e.at) break; const s = this.stairOf(e); f.risers = s.n; f.riser = s.r; f.going = s.g; break; }
       case 'railing': if (e.pts) f.length = e.pts.reduce((s, p, i) => i ? s + dist(p, e.pts[i - 1]) : 0, 0); break;
       default: if (e.mesh) f.volume = this.volume(e.id);
     }

@@ -197,6 +197,19 @@ export function convexHull(pts) {
 }
 
 /** Buckets of boxes, to find neighbours without testing every pair. */
+/** Numbers points in the plane, giving one number to all those within `tol` of each other. */
+export function weld(tol = 5e-4) {
+  const pts = [], cells = new Map(), at = (x, y) => x * 73856093 ^ y * 19349663;
+  const id = p => {
+    const x0 = Math.round((p[0] - tol) / tol / 4), x1 = Math.round((p[0] + tol) / tol / 4), y0 = Math.round((p[1] - tol) / tol / 4), y1 = Math.round((p[1] + tol) / tol / 4);
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (const n of cells.get(at(x, y)) || []) if (Math.abs(pts[n][0] - p[0]) < tol && Math.abs(pts[n][1] - p[1]) < tol) return n;
+    const k = at(Math.round(p[0] / tol / 4), Math.round(p[1] / tol / 4)), l = cells.get(k);
+    pts.push([p[0], p[1]]); l ? l.push(pts.length - 1) : cells.set(k, [pts.length - 1]);
+    return pts.length - 1;
+  };
+  return { id, pts };
+}
+
 export class Grid {
   constructor(cell) { this.cell = cell; this.map = new Map(); }
   each([x0, y0, x1, y1], f) {
