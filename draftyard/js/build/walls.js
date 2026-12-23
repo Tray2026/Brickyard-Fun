@@ -2,7 +2,7 @@
 // openings through it and a top that may follow a roof.
 import { dot, left, sub } from '../geom.js';
 import { visible } from '../joins.js';
-import { INNER, OUTER, SEAM } from '../mesh.js';
+import { INNER, JOINT, OUTER, SEAM } from '../mesh.js';
 
 const EPS = 1e-5;
 
@@ -118,8 +118,8 @@ export function buildWall(M, w) {
         M.face(dir < 0 ? q : q.reverse(), y.m);
       }
     };
-    M.kind = foot.a === 'free' ? OUTER : SEAM; cap(0, strips[0], -1);
-    M.kind = foot.b === 'free' ? OUTER : SEAM; cap(N, strips[N - 1], 1);
+    M.kind = foot.a === 'free' ? OUTER : JOINT; cap(0, strips[0], -1);
+    M.kind = foot.b === 'free' ? OUTER : JOINT; cap(N, strips[N - 1], 1);
     M.kind = OUTER;
     for (let k = 1; k < N; k++) { cap(k, less(strips[k - 1], strips[k]), 1); cap(k, less(strips[k], strips[k - 1]), -1); }
   }

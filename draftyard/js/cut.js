@@ -3,18 +3,18 @@
 // is one solid without layers in it; they are laid over its face here.
 import { Grid, area, bounds, ccw, half, inside, triangulate } from './geom.js';
 import { visible } from './joins.js';
-import { finishOf } from './mesh.js';
+import { INNER, JOINT, OUTER, SEAM, finishOf } from './mesh.js';
 
 const Q = 2e4; // points this close (0.05 mm) are one
 
 /**
  * Slice by the plane n·p = c. R and U are the page's axes on that plane.
- * Returns {thick, thin, caps}: runs of x,y,z pairs, and [{c, h, pos, tri}].
- * caps is null when the pieces don't close, as happens with open meshes.
+ * Returns {thick, thin, joint, caps}: runs of x,y,z pairs, and [{c, h, pos, tri}]. `joint` is where walls should meet others
+ * (see Seams). caps is null when the pieces don't close, as happens with open meshes.
  * `beds` are the layers to lay over it (see Model.beds), after the first `whole` of the caps.
  */
 export function slice(geo, n, c, R, U, skip = 0, beds = null) {
-  const thick = [], thin = [], [nx, ny, nz] = n, groups = new Map();
+  const thick = [], thin = [], joint = [], [nx, ny, nz] = n, groups = new Map();
   for (const g of geo.parts) {
     const { pos } = g, oneCol = typeof g.col === 'number', oneFl = typeof g.fl === 'number';
     for (const idx of [g.idx, g.glass]) {
@@ -33,8 +33,8 @@ export function slice(geo, n, c, R, U, skip = 0, beds = null) {
         if (sb !== sd) mark(b, d, db, dd, sb);
         if (sd !== sa) mark(d, a, dd, da, sd);
         if (Math.abs(p[0] - q[0]) + Math.abs(p[1] - q[1]) + Math.abs(p[2] - q[2]) < 1e-6) continue;
-        const k = clear ? 1 : tk ? tk[i / 3] : 0;
-        if (k !== 2) (k === 1 ? thin : thick).push(p[0], p[1], p[2], q[0], q[1], q[2]);
+        const k = clear ? INNER : tk ? tk[i / 3] : OUTER;
+        if (k !== SEAM) (k === INNER ? thin : k === JOINT ? joint : thick).push(p[0], p[1], p[2], q[0], q[1], q[2]);
         const col = oneCol ? g.col : g.col[idx[i]], key = col * 32 + finishOf(fl);
         let l = groups.get(key);
         if (!l) groups.set(key, l = { c: col, h: finishOf(fl), segs: [] });
@@ -56,13 +56,13 @@ export function slice(geo, n, c, R, U, skip = 0, beds = null) {
   if (left.length) {
     // One solid may have faces in several materials, and only closes with all of them. Most of it says what it is.
     const loops = (beds || left.length > 1) && chain(left.flatMap(g => g.segs), R, U), long = g => g.segs.reduce((s, [p, q]) => s + Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]), 0);
-    if (!loops) return { thick, thin, caps: null };
+    if (!loops) return { thick, thin, joint, caps: null };
     const main = beds?.main || left.map(g => [long(g), g]).sort((a, b) => b[0] - a[0])[0][1];
     fill(loops, main.c, main.h);
   }
   const whole = caps.length;
   if (beds) caps.push(...bedded(caps, beds, n, thin));
-  return { thick, thin, caps, whole };
+  return { thick, thin, joint, caps, whole };
 }
 
 /** Layers over filled faces, each going in from the face it starts at: more caps, and the lines between them on `thin`. */
@@ -158,7 +158,7 @@ export class Seams {
     const tris = [];
     if (!ring) for (const c of (cut.caps || []).slice(0, cut.whole)) for (let i = 0; i < c.tri.length; i += 3) tris.push(ccw([0, 1, 2].map(k => { const o = c.tri[i + k] * 3; return [c.pos[o], c.pos[o + 1]]; })));
     if (!ring && !tris.length) return;
-    const [x0, y0, x1, y1] = bounds(ring || tris.flat()), w = { cut, all: cut.thick, over: ring ? { ring } : { tris, lines: cut.thick }, box: [x0 - 0.01, y0 - 0.01, x1 + 0.01, y1 + 0.01] };
+    const [x0, y0, x1, y1] = bounds(ring || tris.flat()), w = { cut, all: cut.joint?.length ? cut.thick.concat(cut.joint) : cut.thick, over: ring ? { ring } : { tris, lines: cut.thick }, box: [x0 - 0.01, y0 - 0.01, x1 + 0.01, y1 + 0.01] };
     this.walls.set(id, w); this.stale.push(w.box);
   }
   /** Settle the lines of every wall that has changed, or whose neighbour has. */

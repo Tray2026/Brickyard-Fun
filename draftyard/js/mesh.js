@@ -5,7 +5,7 @@ import { area, cross, sub, triangulate, unit } from './geom.js';
 // Per vertex and per line. A face's finish sits in the four bits between FILL and
 // SHEET, which marks faces with no solid behind them.
 export const NOPLAN = 1, PLANONLY = 2, FILL = 4, SHEET = 128, finishOf = fl => fl >> 3 & 15;
-export const OUTER = 0, INNER = 1, SEAM = 2; // per triangle: thick, thin or no line where cut
+export const OUTER = 0, INNER = 1, SEAM = 2, JOINT = 3; // per triangle: thick, thin or no line where cut, or one only if nothing meets it there after all
 
 export function rgba(hex, alpha = 1) {
   const n = parseInt(hex.slice(1), 16);

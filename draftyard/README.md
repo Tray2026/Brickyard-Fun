@@ -31,6 +31,11 @@ computer can.
 Grids, sheets, saved views, dimensions, tags, text, links and which side doors are hung aren't read.
 After opening a file, File → What came across says what was and wasn't.
 
+What came across can be changed. Doors, windows and furniture keep their own shapes wherever they go. A
+wall is drawn afresh when its length, height or type changes, with its doors, windows and openings; if it
+had a sloping or stepped outline of its own that is lost, and Draftyard says so and offers to undo it.
+Shapes modelled in place can be moved, turned and copied, but not reshaped.
+
 Only Revit can write `.rvt` files. To take work back to Revit, use File → Export IFC for Revit and
 open or link the IFC there.
 
