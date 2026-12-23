@@ -24,9 +24,9 @@ much comes across depends on the version that saved the file:
 It has been tried with real projects saved by Revit 2015 to 2020 and 2023 to 2025, and with one very
 small file from 2022. The other versions haven't been tried.
 
-Reading takes Safari 16.4 or later, or Chrome, Edge or Firefox from 2021 on, and a few seconds for every
-20 MB. Big files need a lot of memory (about 800 MB for one of 140 MB), so a tablet may not manage what a
-computer can.
+Reading takes Safari 16.4 or later, or Chrome, Edge or Firefox from 2021 on, and on a computer about five
+seconds for every 20 MB. It needs memory for five to seven times the size of the file (870 MB for one of
+148 MB), so a tablet may not manage what a computer can.
 
 Grids, sheets, saved views, dimensions, tags, text, links and which side doors are hung aren't read.
 After opening a file, File → What came across says what was and wasn't.
