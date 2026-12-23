@@ -12,12 +12,30 @@ export function offline(ui) {
     try { if (ui.id && !ui.atHome) sessionStorage.setItem('draftyard-open', ui.id); } catch { /* it opens on the first screen instead */ }
     going = true; w.postMessage('take over');
   } }, { stay: true });
-  sw.register('sw.js').then(r => {
+  // The first page says whether everything is on this device, the Revit reader too.
+  const say = t => { const e = document.getElementById('offline'); if (e && e.textContent !== t) e.textContent = t; };
+  const WAIT = 'Getting ready to work offline…', DONE = 'Ready to work offline', NOT = 'Not ready to work offline yet. Connect to the internet and open Draftyard again.';
+  let done = false;
+  const kept = async () => (await (await caches.open('draftyard')).keys()).some(r => r.url.includes('/rvt/rvt_bg.wasm'));
+  const finish = async () => {
+    try {
+      if (!await kept()) { const r = await fetch('rvt/rvt_bg.wasm'); if (!r.ok) throw new Error(r.status); await r.arrayBuffer(); } // the browser cleared it to make room
+      done = await kept();
+    } catch { /* no connection */ }
+    say(done ? DONE : NOT);
+  };
+  sw.ready.then(finish);
+  const start = () => { say(WAIT); return sw.register('sw.js').then(r => {
     if (r.waiting && sw.controller) offer(r.waiting);
-    r.addEventListener('updatefound', () => { const w = r.installing; w?.addEventListener('statechange', () => { if (w.state === 'installed' && sw.controller) offer(w); }); });
-  }).catch(() => {});
-  // The Revit reader is big, so it is fetched when there is nothing better to do.
-  if (!navigator.connection?.saveData) sw.ready.then(() => setTimeout(() => { if (sw.controller) fetch('rvt/rvt_bg.wasm').catch(() => {}); }, 12000));
+    const follow = w => w?.addEventListener('statechange', () => {
+      if (w.state === 'installed' && sw.controller) offer(w);
+      if (w.state === 'redundant' && !r.active) say(NOT);
+    });
+    const first = r.installing; follow(first);
+    r.addEventListener('updatefound', () => { if (r.installing !== first) follow(r.installing); });
+    if (r.active) finish();
+  }).catch(() => { if (!done) sw.getRegistration().then(r => r?.active ? finish() : say(NOT)); }); };
+  start(); addEventListener('online', () => { if (!done) start(); });
 }
 
 /** The project that was open before a reload for a new version. */

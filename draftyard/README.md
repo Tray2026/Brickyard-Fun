@@ -4,8 +4,10 @@ Building modelling in the browser, in the spirit of Revit: draw walls, doors, wi
 stairs and rooms in plan, and the 3D view, elevations, sections and schedules follow. It opens Revit's
 `.rvt` files. It works with a finger, a pencil, or a mouse and keyboard.
 
-Open `draftyard/` on the site. On an iPad, tap Share → Add to Home Screen to use it full screen and
-offline. Projects are kept in the browser; File → Save a copy writes a `.draftyard` file.
+Open `draftyard/` on the site. On an iPad, tap Share → Add to Home Screen to use it full screen.
+
+It works offline, opening Revit files included. Open it once with a connection (on an iPad, from the
+Home Screen icon) and wait until the first page says "Ready to work offline". Projects are kept in the browser; File → Save a copy writes a `.draftyard` file.
 
 ## Opening Revit files
 

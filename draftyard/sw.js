@@ -1,6 +1,7 @@
 // Keeps Draftyard working offline. Files are kept under the hash of what is in
 // them, so an update fetches only what changed, and a page that is open goes on
 // with the files it started with until it is reloaded.
+// It is installed only once every file is here, the Revit reader too.
 // The list is written by: node tools/offline.mjs
 const FILES = {
   'app.css': '6e7d974e73',
@@ -40,7 +41,7 @@ const FILES = {
   'js/input.js': '0ce0719893',
   'js/io/file.js': '3927c232dd',
   'js/io/ifc.js': '9ad232485d',
-  'js/io/offline.js': '2711eb5113',
+  'js/io/offline.js': 'a8fdf7a848',
   'js/io/rvt-map.js': 'e921b683b7',
   'js/io/rvt-worker.js': '2bfa77b339',
   'js/io/rvt.js': '2fa4a755c3',
@@ -66,7 +67,7 @@ const FILES = {
   'js/ui/browser.js': 'e4e55c33f6',
   'js/ui/dom.js': 'e26eaf5679',
   'js/ui/frame.js': '99f1a00a95',
-  'js/ui/home.js': '653e4dc9d7',
+  'js/ui/home.js': 'd48580a167',
   'js/ui/icons.js': '7b0eeef134',
   'js/ui/panels.js': 'ecbad8f86b',
   'js/ui/pop.js': '9bc3f71b04',
@@ -79,8 +80,6 @@ const FILES = {
   'rvt/rvt.js': '8949a8ed2f',
   'rvt/rvt_bg.wasm': 'a3a24b976a',
 };
-// Not fetched until it is wanted, or the page has nothing better to do.
-const LATER = new Set(['rvt/rvt_bg.wasm']);
 
 const CACHE = 'draftyard', key = p => new URL(p + '?v=' + FILES[p], registration.scope).href;
 const get = async (c, p) => {
@@ -92,7 +91,7 @@ const get = async (c, p) => {
 
 addEventListener('install', e => e.waitUntil((async () => {
   const c = await caches.open(CACHE), have = new Set((await c.keys()).map(r => r.url));
-  await Promise.all(Object.keys(FILES).filter(p => !LATER.has(p) && !have.has(key(p))).map(p => get(c, p)));
+  await Promise.all(Object.keys(FILES).filter(p => !have.has(key(p))).map(p => get(c, p)));
 })()));
 addEventListener('activate', e => e.waitUntil((async () => {
   const c = await caches.open(CACHE), mine = new Set(Object.keys(FILES).map(key));
