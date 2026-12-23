@@ -2,6 +2,8 @@
 import { ccw, cross, dot, gaps, mad, sub, unit } from '../geom.js';
 import { INNER, OUTER } from '../mesh.js';
 
+const BOARD = 0.02, SKIN = 0.003; // metres: how thick the boards round a pitched roof are, and the skin round a flat one
+
 /** Flat layers, `z` being the top of the first. */
 export function buildSlab(M, { poly, holes = [], z, layers, trim }) {
   const ring = ccw(poly), cut = holes.map(h => ccw(h).slice().reverse());
@@ -11,23 +13,32 @@ export function buildSlab(M, { poly, holes = [], z, layers, trim }) {
     M.prism(ring, cut, top - y.t, top, y.m, { edges: false, kind: { top: i ? INNER : OUTER, bottom: last ? OUTER : INNER, side: OUTER } });
     top -= y.t;
   });
-  // A thin skin hides the layers from outside; they still show where cut.
-  if (trim && layers.length > 1) ring.forEach((p, i) => { const q = ring[(i + 1) % ring.length]; board(M, p, q, top, top, z - top - layers[0].t, unit(sub(q, p)), trim, 0.003); });
+  // A thin skin hides the layers from outside; they still show where cut. The lines are on it.
+  const skin = trim && layers.length > 1 ? grown(ring, SKIN) : ring;
+  if (skin !== ring) ring.forEach((p, i) => { const j = (i + 1) % ring.length; board(M, p, ring[j], top, top, z - top - layers[0].t, unit(sub(ring[j], p)), trim, SKIN, v => skin[v === p ? i : j]); });
   for (const r of [ring, ...cut]) {
-    M.path(r.map(p => [p[0], p[1], z]), true); M.path(r.map(p => [p[0], p[1], top]), true);
-    r.forEach((p, i) => { const o = r[(i + r.length - 1) % r.length], q = r[(i + 1) % r.length]; if (Math.abs(cross(unit(sub(p, o)), unit(sub(q, p)))) > 0.3) M.line([p[0], p[1], top], [p[0], p[1], z]); });
+    const f = r === ring ? skin : r;
+    M.path(r.map(p => [p[0], p[1], z]), true); M.path(f.map(p => [p[0], p[1], top]), true);
+    r.forEach((p, i) => { const o = r[(i + r.length - 1) % r.length], q = r[(i + 1) % r.length]; if (Math.abs(cross(unit(sub(p, o)), unit(sub(q, p)))) > 0.3) M.line([...f[i], top], [...f[i], z]); });
   }
   return top;
 }
 
-/** A thin board on the outside of the upright face from p to q, `up` tall. */
-function board(M, p, q, zp, zq, up, d, m, t) {
+/** A thin board on the outside of the upright face from p to q, `up` tall. `turn` gives its outside where it meets another at a corner. */
+function board(M, p, q, zp, zq, up, d, m, t, turn = () => null) {
   if (Math.hypot(p[0] - q[0], p[1] - q[1]) < 0.01) return;
-  const n = [d[1] * t, -d[0] * t], P = [p, q].map(v => [v[0] + n[0], v[1] + n[1]]);
+  const n = [d[1] * t, -d[0] * t], P = [p, q].map(v => turn(v) || [v[0] + n[0], v[1] + n[1]]);
   const c = [[...p, zp], [...q, zq], [...q, zq + up], [...p, zp + up]], o = [[...P[0], zp], [...P[1], zq], [...P[1], zq + up], [...P[0], zp + up]];
   M.face(o, m); M.face(c.slice().reverse(), m);
   for (let i = 0; i < 4; i++) { const j = (i + 1) % 4; M.face([o[j], o[i], c[i], c[j]], m); }
+  return o;
 }
+
+/** The corners of an outline moved `t` outwards. */
+const grown = (ring, t) => ring.map((p, i) => {
+  const a = unit(sub(p, ring[(i + ring.length - 1) % ring.length])), b = unit(sub(ring[(i + 1) % ring.length], p)), k = t / Math.max(0.2, 1 + dot(a, b));
+  return [p[0] + (a[1] + b[1]) * k, p[1] - (a[0] + b[0]) * k];
+});
 
 /** A pattern of lines over a polygon, `gap` apart both ways: ceiling tiles. */
 export function gridLines(M, ring, z, gap) {
@@ -76,9 +87,14 @@ export function buildRoof(M, shape, layers, trim) {
       if (Math.abs(s.z0 - shape.bottom) < 1e-6) M.face([at(s.a0, s.z0 + h0), at(s.b0, s.z0 + h0), at(s.b0, s.z0 + h1), at(s.a0, s.z0 + h1)], y.m);
     }
   });
+  // Strips share their sides, so each line is drawn once.
+  const drawn = new Set(), key = (p, q) => [p, q].map(v => v.map(c => c.toFixed(4)).join()).sort().join(' '), line = (p, q) => { const k = key(p, q); if (!drawn.has(k)) { drawn.add(k); M.line(p, q); } };
+  let foot = 0, corners = shape.eaves;
   if (trim) {
-    // Boards along the eaves and up the gables, a little proud of the slab.
-    const up = shape.up - layers[0].t * k, put = (p, q, zp, zq, d) => board(M, p, q, zp, zq, up, d, trim, 0.02);
+    // Boards along the eaves and up the gables, a little proud of the slab. Its lower edge is hidden behind them, so theirs is drawn.
+    foot = shape.up - layers[0].t * k; corners = grown(shape.eaves, BOARD);
+    const turn = v => corners[shape.eaves.findIndex(p => Math.hypot(p[0] - v[0], p[1] - v[1]) < 1e-5)];
+    const put = (p, q, zp, zq, d) => { const o = board(M, p, q, zp, zq, foot, d, trim, BOARD, turn); if (o) line(o[0], o[1]); drawn.add(key(at(p, zp), at(q, zq))); };
     for (const s of strips) {
       const d = unit(sub(s.b0, s.a0));
       if (s.gable) { put(s.a0, s.a1, s.z0, s.z1, d); put(s.b1, s.b0, s.z1, s.z0, d); for (const [a, b] of s.crest) put(a, b, s.z1, s.z1, d); }
@@ -86,10 +102,10 @@ export function buildRoof(M, shape, layers, trim) {
     }
   }
   for (const h of [0, shape.up]) for (const s of strips) {
-    if (Math.hypot(s.a1[0] - s.a0[0], s.a1[1] - s.a0[1]) > 1e-4) M.line(at(s.a0, s.z0 + h), at(s.a1, s.z1 + h));
-    if (Math.hypot(s.b1[0] - s.b0[0], s.b1[1] - s.b0[1]) > 1e-4) M.line(at(s.b0, s.z0 + h), at(s.b1, s.z1 + h));
-    for (const [p, q] of s.crest) M.line(at(p, s.z1 + h), at(q, s.z1 + h));
-    if (!s.gable && Math.abs(s.z0 - shape.bottom) < 1e-6) M.line(at(s.a0, s.z0 + h), at(s.b0, s.z0 + h));
+    if (Math.hypot(s.a1[0] - s.a0[0], s.a1[1] - s.a0[1]) > 1e-4) line(at(s.a0, s.z0 + h), at(s.a1, s.z1 + h));
+    if (Math.hypot(s.b1[0] - s.b0[0], s.b1[1] - s.b0[1]) > 1e-4) line(at(s.b0, s.z0 + h), at(s.b1, s.z1 + h));
+    for (const [p, q] of s.crest) line(at(p, s.z1 + h), at(q, s.z1 + h));
+    if (!s.gable && Math.abs(s.z0 - shape.bottom) < 1e-6) line(at(s.a0, s.z0 + h), at(s.b0, s.z0 + h));
   }
-  for (const p of shape.eaves) M.line(at(p, shape.bottom), at(p, shape.bottom + shape.up));
+  shape.eaves.forEach((p, i) => { if (foot) M.line(at(corners[i], shape.bottom), at(corners[i], shape.bottom + foot)); M.line(at(p, shape.bottom + foot), at(p, shape.bottom + shape.up)); });
 }

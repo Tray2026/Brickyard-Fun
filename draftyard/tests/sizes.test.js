@@ -110,14 +110,17 @@ test('names: numbers go, unreadable ones are left out, other alphabets stay', ()
 });
 
 test('the building is told from a yard of samples far away', () => {
-  const box = (x, y, cat, n) => Array.from({ length: n }, (_, k) => ({ box: [x + k % 7 * 2, y + Math.floor(k / 7) * 2, 0, x + k % 7 * 2 + 1, y + Math.floor(k / 7) * 2 + 1, 3], cat }));
-  const house = [...box(500, 500, 'wall', 30), ...box(500, 500, 'door', 9), ...box(500, 500, 'roof', 2), ...box(502, 502, 'room', 6)], yard = [...box(0, 0, 'wall', 200), ...box(0, 0, 'stair', 5)];
+  const box = (x, y, cat, n, w = 1) => Array.from({ length: n }, (_, k) => ({ box: [x + k % 7 * 2, y + Math.floor(k / 7) * 2, 0, x + k % 7 * 2 + w, y + Math.floor(k / 7) * 2 + 1, 3], cat }));
+  const house = [...box(500, 500, 'wall', 30, 2), ...box(500, 500, 'door', 9), ...box(500, 500, 'roof', 2), ...box(502, 502, 'room', 6)], yard = [...box(0, 0, 'wall', 200), ...box(0, 0, 'stair', 5)];
   const all = [...yard, ...house], m = mainGroup(all);
   assert.equal(groupsOf(all).length, 2); assert.equal(m.others, 1); assert.deepEqual(m.box.slice(0, 2), [500, 500]); assert.ok(m.apart > 490);
   assert.equal(mainGroup(house), null, 'one building on its own'); assert.equal(mainGroup([...house, ...box(500, 560, 'wall', 4), ...box(500, 560, 'roof', 1)]), null, 'an outbuilding nearby'); assert.equal(mainGroup([...house, ...box(500, 560, 'wall', 40)]).others, 1, 'a row of sample walls nearby'); assert.equal(mainGroup([]), null);
   assert.equal(mainGroup([...house, ...box(900, 900, 'planting', 9)]), null, 'plants say nothing');
   const spare = mainGroup([...house, ...box(530, 500, 'equipment', 40)]); assert.ok(spare.box[3] < 520, 'spare equipment beside it'); assert.equal(mainGroup([...house, ...box(500, 524, 'equipment', 3)]).others, 1);
   assert.equal(mainGroup([...house, ...box(500, 511, 'equipment', 7)]), null, 'and what stands close by is part of it');
+  const hut = [[0, 0, 0, 6, 0.2, 3], [0, 4, 0, 6, 4.2, 3], [0, 0, 0, 0.2, 4.2, 3], [5.8, 0, 0, 6, 4.2, 3]].map(b => ({ box: b, cat: 'wall' })).concat(box(2, 2, 'floor', 1), box(2, 0, 'door', 1), box(2, 2, 'lighting', 2));
+  const rows = [...box(200, 0, 'wall', 8), ...box(200, 0, 'door', 6), ...box(200, 0, 'floor', 1), ...box(200, 0, 'equipment', 2)];
+  assert.deepEqual(mainGroup([...rows, ...hut]).box.slice(0, 2), [0, 0], 'walls that meet, not more kinds of things on their own');
 });
 
 test('levels that could not be read are worked out from what stands on them', () => {

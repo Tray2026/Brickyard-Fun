@@ -22,7 +22,7 @@ export async function importRevit(ui, file, { progress, dialog, note }) {
   const no = cannotRead();
   if (no) { dialog('Can’t read ' + file.name, h('p', no), [{ label: 'OK', primary: true }], { cls: 'small' }); return; }
   const { app } = ui, key = 'rvt' + Date.now().toString(36);
-  let worker, stop, picture = null;
+  let worker, stop, picture = null, looked;
   const wait = progress('Opening ' + file.name, () => { worker?.terminate(); stop(null); });
   wait.set('Getting the Revit reader');
   let far = 0;
@@ -32,12 +32,13 @@ export async function importRevit(ui, file, { progress, dialog, note }) {
     worker.onerror = e => { e.preventDefault(); fail(new Error(e.message || 'The Revit reader could not start in this browser.')); };
     worker.onmessage = ({ data: m }) => {
       if (m.type === 'step') { const [text, a, b] = STAGES[m.stage] || STAGES['element-decode']; far = Math.max(far, m.total ? a + (b - a) * Math.min(1, m.done / m.total) : a); wait.set(text, far); }
-      else if (m.type === 'info') { if (m.preview) { picture = URL.createObjectURL(new Blob([m.preview], { type: 'image/png' })); wait.show(h('img.filepic', { src: picture, alt: 'The picture Revit saved in the file' })); } }
+      else if (m.type === 'info') { if (m.preview) looked = pictureOf(m.preview).then(src => { if (!src) return; picture = src; wait.show(h('img.filepic', { src, alt: 'The picture Revit saved in the file' })); }); }
       else done(m);
     };
     worker.postMessage({ file, name: file.name, key, units: app.prefs.units, wasm: new URL('../../rvt/rvt_bg.wasm', import.meta.url).href });
   }).catch(e => ({ type: 'failed', message: e.message }));
   worker.terminate();
+  await looked;
   if (!said) { wait.done(); return; }
   if (said.type === 'family') { wait.done(); familyCard(file, said.info, picture, dialog); return; }
   if (said.type === 'failed') { wait.done(); failed(file, said, picture, dialog); return; }
@@ -52,6 +53,17 @@ export async function importRevit(ui, file, { progress, dialog, note }) {
     ui.start(doc, { source: file.name, report: said.report, start: said.start }, undefined, true);
   } finally { wait.done(); if (picture) URL.revokeObjectURL(picture); }
   note(`${said.report.version ? 'Revit ' + said.report.version + ': ' : ''}${top(said.report.counts, 3)}`, { label: 'What came across', run: () => ui.report() });
+}
+
+/** The address of the picture Revit saved in the file, or null if there's nothing on it. */
+async function pictureOf(png) {
+  const file = new Blob([png], { type: 'image/png' });
+  try {
+    const map = await createImageBitmap(file), pen = h('canvas', { width: map.width, height: map.height }).getContext('2d');
+    pen.drawImage(map, 0, 0);
+    const dots = new Uint32Array(pen.getImageData(0, 0, map.width, map.height).data.buffer);
+    return dots.every(c => c === dots[0]) ? null : URL.createObjectURL(file);
+  } catch { return null; } // damaged
 }
 
 const word = k => k === 'opening' ? 'Openings' : CATEGORIES[k]?.name || 'Other';

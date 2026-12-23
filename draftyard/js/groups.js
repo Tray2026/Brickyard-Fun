@@ -6,6 +6,13 @@
 const REACH = 5; // metres: gaps up to this never part a group, and gaps of twice it always do
 // How much more of each says "this is the building". What stands around a building says nothing.
 const TELLS = { roof: 2, room: 2, stair: 1.5, door: 1.5, window: 1.5, planting: 0, entourage: 0, site: 0 };
+const NEAR = 0.05; // metres between two things that meet
+
+/** How many of a group's walls meet another: nearly all in a building, hardly any where samples stand in rows. */
+function joined(walls) {
+  const meet = (a, b) => a !== b && a[0] < b[3] + NEAR && b[0] < a[3] + NEAR && a[1] < b[4] + NEAR && b[1] < a[4] + NEAR && a[2] < b[5] + NEAR && b[2] < a[5] + NEAR;
+  return walls.length ? walls.filter(a => walls.some(b => meet(a, b))).length / walls.length : 1;
+}
 
 /**
  * The things that stand together, likeliest building first: [{box, items, score, built}],
@@ -25,12 +32,12 @@ export function groupsOf(items) {
   }
   const out = new Map();
   used.forEach(({ box, cat }, i) => {
-    const r = root(i), g = out.get(r) || { box: box.slice(), items: 0, n: new Map() };
-    out.set(r, g); g.items++; g.n.set(cat, (g.n.get(cat) || 0) + 1);
+    const r = root(i), g = out.get(r) || { box: box.slice(), items: 0, n: new Map(), walls: [] };
+    out.set(r, g); g.items++; g.n.set(cat, (g.n.get(cat) || 0) + 1); if (cat === 'wall') g.walls.push(box);
     for (let k = 0; k < 3; k++) { g.box[k] = Math.min(g.box[k], box[k]); g.box[k + 3] = Math.max(g.box[k + 3], box[k + 3]); }
   });
   // A few of many kinds says more than hundreds of one: a sample yard is long on walls and short on doors.
-  return [...out.values()].map(({ box, items, n }) => ({ box, items, built: n.has('wall') && ['roof', 'floor', 'door', 'room'].some(c => n.has(c)), score: [...n].reduce((s, [cat, k]) => s + (TELLS[cat] ?? 1) * Math.log2(1 + k), 0) })).sort((a, b) => b.score - a.score || b.items - a.items);
+  return [...out.values()].map(({ box, items, n, walls }) => ({ box, items, built: n.has('wall') && ['roof', 'floor', 'door', 'room'].some(c => n.has(c)), score: [...n].reduce((s, [cat, k]) => s + (TELLS[cat] ?? 1) * Math.log2(1 + k), 0) * (1 + joined(walls)) / 2 })).sort((a, b) => b.score - a.score || b.items - a.items);
 }
 
 const wide = b => Math.max(b[3] - b[0], b[4] - b[1]), ground = b => (b[3] - b[0]) * (b[4] - b[1]);

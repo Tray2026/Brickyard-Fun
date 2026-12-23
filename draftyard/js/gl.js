@@ -126,8 +126,8 @@ void main(){
   vec4 p=t<.5?a:b; vP=(t<.5?aA:aB)-uO;
   p.xy+=(vec2(-d.y,d.x)*s+d*(t*2.-1.))*w*.5/(uRes*.5)*p.w;
   if((st.r&128u)!=0u) p.z=whole(p.z,st);
-  // Lift lines off their own faces: nearer the eye by about what they are wide.
-  if(uOwn) p.z=-.9999*p.w; else if(uPersp){ float n=p.w-max(.006,p.w*uPix*(.55+.55*w))*uBias; p.z=(uZ.x+uZ.y/n)*p.w; } else p.z-=.006*uBias/uDepth;
+  // Lift lines off their own faces: nearer the eye by about what they are wide, and no more, or what lies just under a roof shows on it.
+  if(uOwn) p.z=-.9999*p.w; else if(uPersp){ float n=p.w-max(.002,p.w*uPix*(.35+.35*w))*uBias; p.z=(uZ.x+uZ.y/n)*p.w; } else p.z-=.006*uBias/uDepth;
   gl_Position=p;
 }`;
 const LINE_FS = `#version 300 es
