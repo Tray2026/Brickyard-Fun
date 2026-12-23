@@ -11,12 +11,12 @@ float whole(float z,uvec4 st){ float d=(z+1.)*uDepth; return (d*float(st.g)/255.
 
 const FACE_VS = `#version 300 es
 precision highp float; precision highp int;
-layout(location=0) in vec3 aPos; layout(location=1) in vec4 aCol; layout(location=2) in uint aSlot;
+layout(location=0) in vec3 aPos; layout(location=1) in vec4 aCol; layout(location=2) in uint aSlot; layout(location=3) in vec4 aLook;
 uniform mat4 uVP; uniform vec3 uO;${STATE}
-out vec3 vP; flat out vec4 vC; flat out uint vF; flat out uint vH; flat out uint vId; uniform bool uCapV;
+out vec3 vP; out vec4 vN; flat out vec4 vC; flat out uint vF; flat out uint vH; flat out uint vId; uniform bool uCapV;
 void main(){
   uvec4 st=stateOf(aSlot); uint fl=aSlot>>24;
-  vP=aPos-uO; vC=aCol; vF=st.r|((fl&128u)<<1); vH=(fl>>3)&15u; vId=(aSlot&0xFFFFFFu)+1u;
+  vP=aPos-uO; vN=aLook; vC=aCol; vF=st.r|((fl&128u)<<1); vH=(fl>>3)&15u; vId=(aSlot&0xFFFFFFu)+1u;
   if((st.r&144u)==16u) vC.rgb=vec3(st.gba)/255.;
   if((st.r&1u)!=0u||(!uCapV&&(fl&7u&uSkip)!=0u)){ gl_Position=vec4(2.,2.,2.,1.); return; }
   gl_Position=uVP*vec4(aPos,1.);
@@ -25,7 +25,7 @@ void main(){
 
 const FACE_FS = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2DShadow;
-in vec3 vP; flat in vec4 vC; flat in uint vF; flat in uint vH; flat in uint vId;
+in vec3 vP; in vec4 vN; flat in vec4 vC; flat in uint vF; flat in uint vH; flat in uint vId;
 uniform int uMode; uniform bool uCut,uMirror,uBoxed,uShadows,uCap,uPattern; uniform vec3 uO; uniform vec3 uPaper,uInk,uAccent,uSun,uF,uR,uU,uB0,uB1; uniform float uFar,uHatch,uPoche,uPxM,uFade;
 uniform sampler2DShadow uMap; uniform mat4 uSunVP;
 out vec4 o;
@@ -77,6 +77,7 @@ void main(){
   if(uCut&&d>uFar) discard;
   vec3 n=normalize(cross(dFdx(vP),dFdy(vP))); if(uMirror) n=-n;
   float pat=uPattern&&vH>0u?pattern(vH,vP+uO,n):0.;
+  if(vN.w>.01) n=normalize(n*(1.-vN.w)+(dot(vN.xyz,n)<0.?-vN.xyz:vN.xyz)); // round where the surface is, though its triangles are flat
   if(uMode==2){ c=(vF&16u)!=0u?c:uPaper; a=1.; c=mix(c,uInk,pat*.2); }
   else if(uMode==1) c=mix(c,uInk,pat*.16);
   else {
@@ -108,7 +109,7 @@ void main(){
 const LINE_VS = `#version 300 es
 precision highp float; precision highp int;
 layout(location=0) in vec3 aA; layout(location=1) in vec3 aB; layout(location=2) in uint aSlot;
-uniform mat4 uVP; uniform vec3 uO,uF; uniform vec2 uRes,uZ; uniform float uW,uBias; uniform bool uPersp,uOwn;${STATE}
+uniform mat4 uVP; uniform vec3 uO,uF; uniform vec2 uRes,uZ; uniform float uW,uBias,uPix; uniform bool uPersp,uOwn;${STATE}
 flat out uint vF; flat out uint vId; out vec3 vP; flat out float vA;
 void main(){
   uvec4 st=stateOf(aSlot); uint fl=aSlot>>24; vF=st.r|((fl&2u)<<7); vId=(aSlot&0xFFFFFFu)+1u; vA=1.; // bit 256: a plan symbol, shown however deep
@@ -125,8 +126,8 @@ void main(){
   vec4 p=t<.5?a:b; vP=(t<.5?aA:aB)-uO;
   p.xy+=(vec2(-d.y,d.x)*s+d*(t*2.-1.))*w*.5/(uRes*.5)*p.w;
   if((st.r&128u)!=0u) p.z=whole(p.z,st);
-  // Lift lines off their own faces: a little nearer the eye, by distance.
-  if(uOwn) p.z=-.9999*p.w; else if(uPersp){ float n=p.w-max(.006,p.w*.0012)*uBias; p.z=(uZ.x+uZ.y/n)*p.w; } else p.z-=.006*uBias/uDepth;
+  // Lift lines off their own faces: nearer the eye by about what they are wide.
+  if(uOwn) p.z=-.9999*p.w; else if(uPersp){ float n=p.w-max(.006,p.w*uPix*(.55+.55*w))*uBias; p.z=(uZ.x+uZ.y/n)*p.w; } else p.z-=.006*uBias/uDepth;
   gl_Position=p;
 }`;
 const LINE_FS = `#version 300 es
@@ -165,7 +166,7 @@ void main(){
   float f=1.-smoothstep(uC.z*.35,uC.z,length(vP.xy-uC.xy)); float a=(1.-s)*uShade*f; o=vec4(uInk*a,a);
 }`;
 
-const FACE_STRIDE = 20, LINE_STRIDE = 28, CHUNK = 60000;
+const FACE_STRIDE = 24, LINE_STRIDE = 28, CHUNK = 60000;
 
 class Chunk {
   constructor() { this.items = new Map(); this.verts = 0; this.dirty = true; this.box = null; }
@@ -255,8 +256,8 @@ export class Renderer {
       const slot = this.slots.get(id);
       for (let k = 0; k < 3; k++) { box[k] = Math.min(box[k], g.box[k]); box[k + 3] = Math.max(box[k + 3], g.box[k + 3]); }
       for (const p of g.parts) {
-        const n = p.pos.length / 3, colN = typeof p.col === 'number', flN = typeof p.fl === 'number', m = p.edge.length / 6, efN = typeof p.ef === 'number';
-        for (let k = 0; k < n; k++) { const o = (v + k) * 5, q = k * 3; f[o] = p.pos[q]; f[o + 1] = p.pos[q + 1]; f[o + 2] = p.pos[q + 2]; u[o + 3] = colN ? p.col : p.col[k]; u[o + 4] = slot | (flN ? p.fl : p.fl[k]) << 24; }
+        const n = p.pos.length / 3, colN = typeof p.col === 'number', flN = typeof p.fl === 'number', m = p.edge.length / 6, efN = typeof p.ef === 'number', look = p.nrm && new Uint32Array(p.nrm.buffer, p.nrm.byteOffset, n);
+        for (let k = 0; k < n; k++) { const o = (v + k) * 6, q = k * 3; f[o] = p.pos[q]; f[o + 1] = p.pos[q + 1]; f[o + 2] = p.pos[q + 2]; u[o + 3] = colN ? p.col : p.col[k]; u[o + 4] = slot | (flN ? p.fl : p.fl[k]) << 24; if (look) u[o + 5] = look[k]; }
         for (let k = 0; k < p.idx.length; k++) idx[i++] = p.idx[k] + v;
         for (let k = 0; k < p.glass.length; k++) idx[g2++] = p.glass[k] + v;
         for (let k = 0; k < m; k++) { const o = e * 7, q = k * 6; ef[o] = p.edge[q]; ef[o + 1] = p.edge[q + 1]; ef[o + 2] = p.edge[q + 2]; ef[o + 3] = p.edge[q + 3]; ef[o + 4] = p.edge[q + 4]; ef[o + 5] = p.edge[q + 5]; eu[o + 6] = slot | (efN ? p.ef : p.ef[k]) << 24; e++; }
@@ -280,6 +281,7 @@ export class Renderer {
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, FACE_STRIDE, 0);
     gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, FACE_STRIDE, 12);
     gl.enableVertexAttribArray(2); gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_INT, FACE_STRIDE, 16);
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.BYTE, true, FACE_STRIDE, 20);
     gl.bindVertexArray(null);
   }
   lineLayout(vao, buf, at = 0) {
@@ -324,7 +326,7 @@ export class Renderer {
         const slot = this.slots.get(c.id);
         for (const p of c.caps || []) {
           const n = p.pos.length / 3;
-          for (let k = 0; k < n; k++) { const q = (v + k) * 5; f[q] = p.pos[k * 3]; f[q + 1] = p.pos[k * 3 + 1]; f[q + 2] = p.pos[k * 3 + 2]; u[q + 3] = p.c; u[q + 4] = (slot | p.h << 27) >>> 0; }
+          for (let k = 0; k < n; k++) { const q = (v + k) * 6; f[q] = p.pos[k * 3]; f[q + 1] = p.pos[k * 3 + 1]; f[q + 2] = p.pos[k * 3 + 2]; u[q + 3] = p.c; u[q + 4] = (slot | p.h << 27) >>> 0; }
           for (const t of p.tri) idx[i++] = t + v;
           v += n;
         }
@@ -385,7 +387,7 @@ export class Renderer {
     return {
       uVP: cam.matrix(), uO: O, uState: 0, uMap: 1, uSkip: look.skip, uMode: look.mode, uCut: look.cut ? 1 : 0, uMirror: cam.mirror ? 1 : 0, uFar: look.far, uF: cam.F, uR: cam.R, uU: cam.U,
       uPaper: look.paper, uInk: look.ink, uAccent: look.accent, uSun: look.sun, uShadows: look.shadows && this.sun ? 1 : 0, uHatch: look.hatch || 0, uPoche: look.poche || 0, uPxM: cam.pxPerM(), uFade: look.fade || 0,
-      uBoxed: box ? 1 : 0, uB0: box ? sh(box) : O, uB1: box ? sh(box.slice(3)) : O, uRes: res, uPersp: cam.flat || cam.ortho ? 0 : 1, uAlpha: look.edgeAlpha ?? 1, uBias: 1, uOwn: 0, uCap: 0, uCapV: 0, uPattern: look.pattern ? 1 : 0,
+      uBoxed: box ? 1 : 0, uB0: box ? sh(box) : O, uB1: box ? sh(box.slice(3)) : O, uRes: res, uPersp: cam.flat || cam.ortho ? 0 : 1, uAlpha: look.edgeAlpha ?? 1, uBias: 1, uPix: cam.fov ? 2 * Math.tan(cam.fov / 2) / (cam.h * (this.dpr || 1)) : 0, uOwn: 0, uCap: 0, uCapV: 0, uPattern: look.pattern ? 1 : 0,
       uDepth: (cam.far - cam.near) / 2, uZ: [(cam.far + cam.near) / (cam.far - cam.near), -2 * cam.far * cam.near / (cam.far - cam.near)],
       uSunVP: this.sun ? this.sunMatrix(O) : undefined,
     };

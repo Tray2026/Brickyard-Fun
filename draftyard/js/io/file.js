@@ -10,7 +10,7 @@ const through = async (bytes, stream) => new Uint8Array(await new Response(new B
 /** A project as one compressed file. */
 export async function pack(doc, { ui, meta } = {}) {
   const parts = [], blobs = [];
-  for (const [key, b] of doc.blobs) { blobs.push({ key, pos: b.pos.length, idx: b.idx.length, edge: b.edge.length, props: b.props }); parts.push(b.pos, b.idx, b.edge); }
+  for (const [key, b] of doc.blobs) { blobs.push({ key, pos: b.pos.length, idx: b.idx.length, edge: b.edge.length, ...(b.nrm ? { nrm: b.nrm.length } : {}), props: b.props }); parts.push(b.pos, b.idx, b.edge); if (b.nrm) parts.push(b.nrm); }
   const json = enc.encode(JSON.stringify({ doc: doc.toJSON(), ui, meta, blobs })), head = new Uint8Array(16), pad = new Uint8Array((4 - json.length % 4) % 4);
   head.set(enc.encode(MAGIC)); new DataView(head.buffer).setUint32(12, json.length, true);
   const blob = new Blob([head, json, pad, ...parts]);
@@ -21,7 +21,7 @@ export async function unpack(bytes) {
   if (dec.decode(bytes.subarray(0, 11)) !== MAGIC) throw new Error('This is not a Draftyard project');
   const n = new DataView(bytes.buffer, bytes.byteOffset).getUint32(12, true), j = JSON.parse(dec.decode(bytes.subarray(16, 16 + n))), raw = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length), doc = Doc.from(j.doc);
   let at = 16 + n + (4 - n % 4) % 4;
-  for (const b of j.blobs || []) { const take = (T, k) => { const a = new T(raw, at, k); at += k * 4; return a; }; doc.blobs.set(b.key, { pos: take(Float32Array, b.pos), idx: take(Uint32Array, b.idx), edge: take(Float32Array, b.edge), props: b.props }); }
+  for (const b of j.blobs || []) { const take = (T, k) => { const a = new T(raw, at, k); at += a.byteLength; return a; }; doc.blobs.set(b.key, { pos: take(Float32Array, b.pos), idx: take(Uint32Array, b.idx), edge: take(Float32Array, b.edge), ...(b.nrm ? { nrm: take(Int8Array, b.nrm) } : {}), props: b.props }); }
   return { doc, ui: j.ui, meta: j.meta || {} };
 }
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Puts the rvt crate in vendor/rvt: as it was published, with rvt-memory.patch on top.
+# Puts the rvt crate in vendor/rvt: as it was published, with rvt.patch on top.
 set -e
 cd "$(dirname "$0")"
 V=0.29.0
@@ -13,4 +13,4 @@ fi
 echo "$SUM  $CRATE" | sha256sum -c -
 rm -rf vendor/rvt && mkdir vendor/rvt
 tar -xzf "$CRATE" -C vendor/rvt --strip-components 1
-patch -s -p1 -d vendor/rvt < rvt-memory.patch
+patch -s -p1 -d vendor/rvt < rvt.patch

@@ -3,6 +3,7 @@
 use rvt::ifc::entities::{
     CurveSegment, IfcEntity, IndexedCurve, ProfileDef, PropertySet, PropertyValue,
 };
+use rvt::ifc::saved_meshes::SAVED_MESH_PARTIAL_BODY_SOURCE;
 use rvt::ifc::{IfcModel, body_geometry, export_content};
 use serde_json::{Map, Value, json};
 
@@ -272,6 +273,16 @@ pub fn model(model: &IfcModel, shift: [f64; 3]) -> Value {
                 profile(p, &mut ex);
             }
             put("ex", Value::Object(ex));
+        }
+        // Revit saved lines for it at most: there may be nothing solid to it.
+        if text(property_set.as_ref(), export_content::SAVED_MESH_REFUSAL_PROPERTY)
+            == Some(export_content::SAVED_MESH_NO_MESH)
+        {
+            put("void", json!(true));
+        }
+        // Some of its surfaces could not be read.
+        if text(property_set.as_ref(), "BodySource") == Some(SAVED_MESH_PARTIAL_BODY_SOURCE) {
+            put("some", json!(true));
         }
         // Whether the drawn body is something other than that extrusion.
         if solid_shape.is_some() || representation_map_index.is_some() {

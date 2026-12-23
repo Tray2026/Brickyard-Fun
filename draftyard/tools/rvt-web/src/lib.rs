@@ -8,10 +8,12 @@ pub mod data;
 pub mod mesh;
 pub mod outward;
 pub mod pieces;
+pub mod thin;
 
 use rvt::RevitFile;
 use rvt::control::WalkerControl;
 use rvt::reader::OpenLimits;
+use rvt::saved_shapes::REFINE;
 use rvt::ifc::{ExportOptions, ExportRun, SavedMeshChoice, run_export_with_limits_and_control};
 use serde_json::json;
 use std::{cell::RefCell, io, panic::AssertUnwindSafe};
@@ -114,6 +116,7 @@ impl RvtFile {
     /// done and, where it is known, how much there is.
     pub fn convert(&mut self, progress: js_sys::Function, all_meshes: bool) -> Result<(), JsError> {
         PROGRESS.with(|p| *p.borrow_mut() = Some(progress));
+        let _ = REFINE.set(thin::refine);
         let options = ExportOptions::default().with_saved_meshes(if all_meshes {
             SavedMeshChoice::All
         } else {
@@ -161,6 +164,10 @@ impl RvtFile {
 
     pub fn positions(&self) -> js_sys::Float32Array {
         js_sys::Float32Array::from(self.mesh.pos.as_slice())
+    }
+    /// Four to a point: which way a curved surface looks there, or nothing.
+    pub fn normals(&self) -> js_sys::Int8Array {
+        js_sys::Int8Array::from(self.mesh.nrm.as_slice())
     }
     pub fn indices(&self) -> js_sys::Uint32Array {
         js_sys::Uint32Array::from(self.mesh.idx.as_slice())

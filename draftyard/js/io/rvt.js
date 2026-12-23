@@ -85,9 +85,10 @@ export function showReport(app, r, { dialog }) {
   const list = Object.entries(r.counts || {}).sort((a, b) => b[1] - a[1]), total = list.reduce((s, x) => s + x[1], 0), out = [];
   const { box = 0, own = 0, spot = 0, veil = 0 } = r.rough || {}, are = n => n === 1 ? 'is' : 'are';
   if (box) out.push(h('li', `${plural(box, 'item')} ${are(box)} drawn as a plain box the right size, because only the size could be read.`));
-  if (veil) out.push(h('li', `${plural(veil, 'item')} ${are(veil)} only an outline: a stair, or something with other things inside the space it takes up.`));
+  if (veil) out.push(h('li', `${plural(veil, 'item')} ${are(veil)} only an outline: a stair whose shape couldn’t be read, room to turn a car in, or something with other things inside the space it takes up.`));
   if (own) out.push(h('li', `${plural(own, 'door, window, railing or plant', 'doors, windows, railings and plants')} ${are(own)} in the right place and size, but drawn by Draftyard. Check which side doors are hung.`));
   if (spot) out.push(h('li', `${plural(spot, 'light')} ${are(spot)} marked where ${spot === 1 ? 'it hangs' : 'they hang'}. The file gives the space they light, not the fitting.`));
+  if (r.holed) out.push(h('li', `${plural(r.holed, 'item')} ${are(r.holed)} missing some surfaces that couldn’t be read.`));
   if (r.apart) out.push(h('li', 'Other things in the file stand apart from the building. Views show the building; press Fit twice to see everything.'));
   if (r.shapeless) out.push(h('li', `${plural(r.shapeless, 'item')} had no shape to read and ${r.shapeless === 1 ? 'was' : 'were'} left out.`));
   if (r.rooms) out.push(h('li', `${plural(r.rooms, 'room')} had no outline and no walls around ${r.rooms === 1 ? 'it' : 'them'}.`));

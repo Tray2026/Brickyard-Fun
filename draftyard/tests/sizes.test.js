@@ -18,11 +18,11 @@ function file(things, over) {
     pos.push(...P.flat());
     for (const [a, b, d, e] of [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]]) idx.push(a, b, d, a, d, e);
     for (const [a, b] of [[0, 1], [1, 3], [3, 2], [2, 0], [4, 5], [5, 7], [7, 6], [6, 4], [0, 4], [1, 5], [2, 6], [3, 7]]) edge.push(...P[a], ...P[b]);
-    parts.push(i, v0, 8, i0, 36, 0xffc0c0c0, e0, 24, 0, 0);
+    parts.push(i, v0, 8, i0, 36, 0xffc0c0c0, e0, 24, more?.plain ? 1 : 0, 0);
     elements.push({ i, t, n, id: String(1000 + i), s: over?.storeys?.length === 0 ? null : 0, at: [X / FT, Y / FT, z0 / FT], rot: 0, bb: [(x0 - X) / FT, (y0 - Y) / FT, 0, (x1 - X) / FT, (y1 - Y) / FT, (z1 - z0) / FT], ps: [['Pset', [...(cat ? [['Category', ['t', cat]]] : []), ...ps]]], ...more });
   });
   const model = { project: 'Boxes', units: [], storeys: [['Ground', 0], ['First', 3 / FT]], materials: [], layerSets: [], layers: {}, aggregates: [], elements, openings: [], ...over };
-  const p = toProject({ name: 'Boxes', key: 'k', units: 'mm', model, materials: [['Grey', 0xc0c0c0, 0]], pos: new Float32Array(pos), idx: new Uint32Array(idx), edge: new Float32Array(edge), parts: new Uint32Array(parts) });
+  const p = toProject({ name: 'Boxes', key: 'k', units: 'mm', model, materials: [['Grey', 0xc0c0c0, 0], ['Category IFCPLATE', 0xc0c0c0, 0]], pos: new Float32Array(pos), idx: new Uint32Array(idx), edge: new Float32Array(edge), parts: new Uint32Array(parts) });
   p.doc.blobs.set('k', p.blob);
   return { ...p, model: new Model(p.doc), of: k => [...p.doc.els.values()].find(e => e.src?.[1] === String(1001 + k)) };
 }
@@ -58,6 +58,12 @@ test('a light is marked where it hangs, without the space it lights', () => {
   assert.deepEqual([0, 1, 2, 3].map(k => of(k).rough), ['spot', 'spot', 'box', 'box']);
 });
 
+test('a shape that was read is kept as it is, box or not', () => {
+  const thing = (n, cat, t, box) => ({ t, n, cat, box, more: { solid: true } });
+  const { of, rough } = file([wall([0, -0.1, 0, 6, 0.1, 3]), thing('Panel:Type 4:9', 'Lighting Fixtures', 'IFCLIGHTFIXTURE', [1, 1, 2, 1.6, 1.6, 2.7]), thing('Flush:900 x 2100:7', 'Doors', 'IFCDOOR', [1, -0.02, 0, 1.9, 0.02, 2.1]), thing('Cupboard:x:4', 'Casework', 'IFCFURNITURE', [3, 1, 0, 4, 1.6, 0.9]), thing('Hedge:x:4', 'Planting', 'IFCGEOGRAPHICELEMENT', [8, 0, 0, 9, 1, 1.5])]);
+  assert.deepEqual(rough, {}); for (const k of [1, 2, 3, 4]) { assert.equal(of(k).rough, undefined); assert.ok(of(k).mesh, `thing ${k} has its own shape`); }
+});
+
 test('a box with other things in it is faint, and one without is not', () => {
   const thing = (box, cat = 'Furniture', t = 'IFCFURNITURE') => ({ t, n: 'Chair:Type:3', cat, box }), chairs = [0, 1, 2, 3, 4].map(k => thing([1 + k, 1, 0, 1.5 + k, 1.5, 0.8]));
   const { doc, model, of } = file([thing([0, 0, 0, 8, 3, 1.2], 'Generic Models', 'IFCBUILDINGELEMENTPROXY'), ...chairs, thing([0, 6, 0, 8, 9, 1.2], 'Generic Models', 'IFCBUILDINGELEMENTPROXY')]);
@@ -78,6 +84,22 @@ test('straight railings, plants, people and cars get a shape of their own', () =
   assert.equal(of(1).rough, 'veil', 'one that turns a corner is only a box');
   const shape = k => doc.typeOf(of(k)).shape; assert.equal(shape(2), 'tree'); assert.equal(shape(3), 'conifer'); assert.equal(of(4).rough, 'box'); assert.equal(shape(5), 'person'); assert.equal(shape(6), 'car');
   near(of(6).rot, Math.PI / 2, 1e-9, 'the car is turned to lie along its box'); near(doc.typeOf(of(6)).d, 4.6, 1e-3, 'as long as its box');
+});
+
+test('what has nothing solid to it in Revit is not made solid here', () => {
+  const thing = (n, cat, t, box, more) => ({ t, n, cat, box, more: { void: true, ...more } }), pane = (fam, typ, x) => thing(`${fam}:${typ}:4`, 'Curtain Panels', 'IFCPLATE', [x, 0, 0, x + 1, 0.05, 2.5], { fam, typ, plain: true });
+  const { doc, of, counts, none } = file([
+    wall([0, -0.1, 0, 6, 0.1, 3]),
+    thing('Simple Gap:3x7:4', 'Doors', 'IFCDOOR', [1, -0.1, 0, 2, 0.5, 2.1], { host: 1 }),
+    pane('Empty System Panel', 'Empty', 10), pane('Leeres Systemelement', 'Leer', 12), pane('Horizontal_Siding', 'Horizontal_Siding', 14), pane('System Panel', 'Glazed', 16),
+    thing('Turning Radius - Semi:x:4', 'Generic Models', 'IFCBUILDINGELEMENTPROXY', [20, 0, 0, 45, 40, 0.01]),
+    thing('alex 23800:alex 23800:4', 'Entourage', 'IFCBUILDINGELEMENTPROXY', [50, 0, 0, 50.6, 0.5, 1.8]), thing('RPC Beetle:x:4', 'Entourage', 'IFCBUILDINGELEMENTPROXY', [60, 0, 0, 64.1, 1.7, 1.5]),
+  ]);
+  const shape = k => doc.typeOf(of(k)).shape, made = k => doc.get(of(k).mesh.p[0][7]).name;
+  assert.equal(shape(1), 'cased', 'a door with no leaf is an opening');
+  assert.equal(of(2), undefined, 'a gap in a curtain wall is a gap'); assert.equal(of(3), undefined, 'in any language'); assert.equal(none, 0, 'and nothing was missed'); assert.equal(counts.wall, 3);
+  assert.notEqual(made(4), 'Glass', 'siding is not glass'); assert.equal(made(5), 'Glass'); assert.equal(of(4).rough, 'box');
+  assert.equal(of(6).rough, 'veil', 'room to turn in is not a block'); assert.equal(shape(7), 'person'); assert.equal(shape(8), 'car');
 });
 
 test('names: numbers go, unreadable ones are left out, other alphabets stay', () => {

@@ -45,7 +45,7 @@ there). `node tests/fixture.mjs` remakes the file the import tests use.
 ## Licences
 
 - [rvt-rs](https://github.com/DrunkOnJava/rvt-rs) 0.29.0, Apache License 2.0, with the changes in
-  `tools/rvt-web/rvt-memory.patch`, which make it use less memory and time. See `rvt/rvt-rs-LICENSE.txt` and
+  `tools/rvt-web/rvt.patch`, which make it use less memory and time. See `rvt/rvt-rs-LICENSE.txt` and
   `rvt/rvt-rs-NOTICE.txt`.
 - [earcut](https://github.com/mapbox/earcut) 3.0.1, ISC License, in `js/lib/earcut.js`.
 - [Barlow](https://github.com/jpt/barlow), SIL Open Font License 1.1. See `fonts/Barlow-OFL.txt`.

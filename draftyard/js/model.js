@@ -339,11 +339,12 @@ export class Model {
     const parts = [], box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity], c = Math.cos(r), s = Math.sin(r), [tx, ty, tz] = t;
     const still = !m && Math.abs(s) < 1e-9 && c > 0 && Math.hypot(tx, ty, tz) < 1e-7;
     const move = still ? src => src : src => { const o = new Float32Array(src.length); for (let i = 0; i < src.length; i += 3) { const x = m ? -src[i] : src[i], y = src[i + 1]; o[i] = x * c - y * s + tx; o[i + 1] = x * s + y * c + ty; o[i + 2] = src[i + 2] + tz; } return o; };
+    const turn = !m && Math.abs(s) < 1e-9 && c > 0 ? src => src : src => { const o = new Int8Array(src); for (let i = 0; i < o.length; i += 4) { const x = m ? -src[i] : src[i], y = src[i + 1]; o[i] = Math.round(x * c - y * s); o[i + 1] = Math.round(x * s + y * c); } return o; };
     for (const [v0, vn, i0, n, own, e0, en, mat] of p) {
-      const pos = move(blob.pos.subarray(v0 * 3, (v0 + vn) * 3)), idx = m ? turnOver(blob.idx.subarray(i0, i0 + n)) : blob.idx.subarray(i0, i0 + n);
+      const pos = move(blob.pos.subarray(v0 * 3, (v0 + vn) * 3)), nrm = blob.nrm && turn(blob.nrm.subarray(v0 * 4, (v0 + vn) * 4)), idx = m ? turnOver(blob.idx.subarray(i0, i0 + n)) : blob.idx.subarray(i0, i0 + n);
       const { c: rgb, h: hatch, clear } = mat && this.doc.has(mat) ? this.P(mat) : { c: own, h: 0, clear: own >>> 24 < 250 };
       for (let i = 0; i < pos.length; i++) { const k = i % 3, v = pos[i]; if (v < box[k]) box[k] = v; if (v > box[k + 3]) box[k + 3] = v; }
-      parts.push({ pos, col: rgb, fl: hatch << 3 | (open ? SHEET : 0), idx: clear ? NONE : idx, tk: null, glass: clear ? idx : NONE, edge: move(blob.edge.subarray(e0 * 3, (e0 + en) * 3)), ef: 0 });
+      parts.push({ pos, nrm, col: rgb, fl: hatch << 3 | (open ? SHEET : 0), idx: clear ? NONE : idx, tk: null, glass: clear ? idx : NONE, edge: move(blob.edge.subarray(e0 * 3, (e0 + en) * 3)), ef: 0 });
     }
     return parts.length && box[0] < Infinity ? { parts, box, came: true, open: !!open } : null;
   }

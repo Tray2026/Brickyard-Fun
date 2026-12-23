@@ -1,11 +1,44 @@
 //! Element bodies as world-space triangles with their door and window
 //! openings cut, plus the feature edges a drawing shows.
 
-use crate::outward::outward;
+use crate::outward::{closes, outward};
+use crate::thin::{lines, parted, settle};
 use rvt::ifc::IfcModel;
-use rvt::ifc::entities::IfcEntity;
+use rvt::ifc::entities::{IfcEntity, PropertyValue};
 use rvt::ifc::gltf::build_gltf;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
+use std::rc::Rc;
+
+/// Spreads keys made of a few numbers, which is all there are here, much
+/// faster than the usual way, which guards against keys chosen to do harm.
+#[derive(Clone, Copy, Default)]
+pub struct Quick(u64);
+
+impl Hasher for Quick {
+    fn write(&mut self, bytes: &[u8]) {
+        for part in bytes.chunks(8) {
+            let mut n = [0; 8];
+            n[..part.len()].copy_from_slice(part);
+            self.write_u64(u64::from_le_bytes(n));
+        }
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(n.into());
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+    fn finish(&self) -> u64 {
+        self.0.rotate_left(26)
+    }
+}
+
+pub type Map<K, V> = HashMap<K, V, BuildHasherDefault<Quick>>;
+pub type Set<K> = HashSet<K, BuildHasherDefault<Quick>>;
 
 const FT: f64 = 0.3048;
 pub(crate) type V3 = [f64; 3];
@@ -39,7 +72,7 @@ pub struct Tri {
 /// cube they fall in, and one near a cube's side is looked for next door too.
 #[derive(Default)]
 pub struct Weld {
-    map: HashMap<[i64; 3], u32>,
+    map: Map<[i64; 3], u32>,
     out: Tri,
 }
 
@@ -72,6 +105,9 @@ impl Weld {
         let i = (self.out.v.len() - 1) as u32;
         self.map.insert(key, i);
         i
+    }
+    pub(crate) fn points(self) -> Vec<V3> {
+        self.out.v
     }
     fn tri(&mut self, a: V3, b: V3, c: V3) {
         let t = [self.point(a), self.point(b), self.point(c)];
@@ -315,7 +351,7 @@ pub fn subtract(mesh: &Tri, prism: &Prism) -> Tri {
 
 /// Whether faces with these normals leave a line where they meet: each
 /// direction must be met by a partner facing nearly the same way.
-fn is_feature(normals: &[V3]) -> bool {
+pub(crate) fn is_feature(normals: &[V3]) -> bool {
     const COS: f64 = 0.94;
     let mut used = vec![false; normals.len()];
     for i in 0..normals.len() {
@@ -339,7 +375,12 @@ fn is_feature(normals: &[V3]) -> bool {
 
 /// The edges a drawing of `mesh` shows, as pairs of points.
 pub fn feature_edges(mesh: &Tri) -> Vec<[V3; 2]> {
-    let mut by_edge: HashMap<(u32, u32), Vec<V3>> = HashMap::with_capacity(mesh.t.len() * 2);
+    drawn_edges(mesh, &|_, normals| is_feature(normals))
+}
+
+/// The same, where `shows` says so of an edge that several faces meet at.
+fn drawn_edges(mesh: &Tri, shows: &dyn Fn((u32, u32), &[V3]) -> bool) -> Vec<[V3; 2]> {
+    let mut by_edge: Map<(u32, u32), Vec<V3>> = Map::with_capacity_and_hasher(mesh.t.len() * 2, Default::default());
     for t in &mesh.t {
         let [a, b, c] = t.map(|i| mesh.v[i as usize]);
         let Some(n) = unit(cross(sub(b, a), sub(c, a))) else {
@@ -360,7 +401,7 @@ pub fn feature_edges(mesh: &Tri) -> Vec<[V3; 2]> {
         let normals = &by_edge[&key];
         let (a, b) = (mesh.v[key.0 as usize], mesh.v[key.1 as usize]);
         if normals.len() > 1 {
-            if is_feature(normals) {
+            if shows(key, normals) {
                 out.push([a, b]);
             }
             continue;
@@ -663,6 +704,9 @@ pub struct Meshes {
     /// Added to feet before the change to metres.
     pub shift: V3,
     pub pos: Vec<f32>,
+    /// Four to a vertex: which way a curved surface looks there, 127 long, and
+    /// 127; or nothing where the faces around it are flat.
+    pub nrm: Vec<i8>,
     /// Vertex numbers counted from each part's first vertex.
     pub idx: Vec<u32>,
     /// Line ends, two points to a line.
@@ -682,6 +726,245 @@ fn srgb(c: f32) -> f32 {
     } else {
         1.055 * c.powf(1.0 / 2.4) - 0.055
     }
+}
+
+/// A piece of a body.
+#[derive(Default)]
+struct Body {
+    tri: Tri,
+    /// Which way its surface looks at each point, or nothing where it is flat.
+    looks: Vec<V3>,
+    /// The lines a drawing of it shows.
+    edges: Vec<[V3; 2]>,
+}
+
+/// A body worked out once for every place it is put.
+struct Shape {
+    /// Its points as the file has them, to know it again by.
+    read: Vec<[f32; 3]>,
+    /// Three of them, far apart.
+    three: [usize; 3],
+    bodies: Vec<Body>,
+    closed: bool,
+}
+
+/// How a body lies compared with one that is the same but for its place.
+pub struct Laid {
+    from: (V3, [V3; 3]),
+    to: (V3, [V3; 3]),
+    pub mirrored: bool,
+}
+
+impl Default for Laid {
+    fn default() -> Self {
+        let still = ([0.0; 3], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+        Laid { from: still, to: still, mirrored: false }
+    }
+}
+
+impl Laid {
+    /// Where a point of the one is in the other.
+    pub fn at(&self, p: V3) -> V3 {
+        let d = sub(p, self.from.0);
+        let [x, y, z] = self.from.1.map(|axis| dot(d, axis));
+        let [a, b, c] = self.to.1;
+        std::array::from_fn(|k| self.to.0[k] + x * a[k] + y * b[k] + z * c[k])
+    }
+
+    /// How a body with the points `b` lies compared with that of `a`, if it is
+    /// the same but for being moved, turned or mirrored. `three` of its points
+    /// tell, and the others are held to it.
+    pub fn between(a: &[[f32; 3]], b: &[[f32; 3]], three: [usize; 3]) -> Option<Laid> {
+        const NEAR: f64 = 1e-3;
+        let near = |a: V3, b: V3| (0..3).all(|k| (a[k] - b[k]).abs() < NEAR);
+        if a.len() != b.len() {
+            return None;
+        }
+        let pairs = || a.iter().zip(b).map(|(p, q)| (p.map(f64::from), q.map(f64::from)));
+        if pairs().all(|(p, q)| near(p, q)) {
+            return Some(Laid::default());
+        }
+        let (from, to) = (frame(a, three)?, frame(b, three)?);
+        [false, true].into_iter().find_map(|mirrored| {
+            let mut to = to;
+            if mirrored {
+                to.1[2] = to.1[2].map(|c| -c);
+            }
+            let laid = Laid { from, to, mirrored };
+            pairs().all(|(p, q)| near(laid.at(p), q)).then_some(laid)
+        })
+    }
+}
+
+/// Three points far from one another.
+pub fn three(read: &[[f32; 3]]) -> [usize; 3] {
+    let p = |i: usize| read[i].map(f64::from);
+    let far = |off: &dyn Fn(usize) -> f64| (0..read.len()).max_by(|&i, &j| off(i).total_cmp(&off(j))).unwrap_or(0);
+    let gap = |a: V3, b: V3| dot(sub(a, b), sub(a, b));
+    if read.is_empty() {
+        return [0; 3];
+    }
+    let b = far(&|i| gap(p(i), p(0)));
+    let along = unit(sub(p(b), p(0))).unwrap_or_default();
+    let c = far(&|i| {
+        let side = cross(sub(p(i), p(0)), along);
+        dot(side, side)
+    });
+    [0, b, c]
+}
+
+/// Axes laid through three points.
+fn frame(read: &[[f32; 3]], [a, b, c]: [usize; 3]) -> Option<(V3, [V3; 3])> {
+    let p = |i: usize| read.get(i).map(|p| p.map(f64::from));
+    let (a, b, c) = (p(a)?, p(b)?, p(c)?);
+    let x = unit(sub(b, a))?;
+    let z = unit(cross(x, sub(c, a)))?;
+    Some((a, [x, cross(z, x), z]))
+}
+
+/// A number that bodies with the same faces share.
+fn mark(faces: &[(usize, [u32; 3])]) -> u64 {
+    faces.iter().fold(0xcbf2_9ce4_8422_2325, |h, (piece, t)| {
+        t.iter().chain([&(*piece as u32)]).fold(h, |h, &n| (h ^ u64::from(n)).wrapping_mul(0x0100_0000_01b3))
+    })
+}
+
+/// How many faces a body may have before it is looked at for ones to leave out.
+const PLENTY: usize = 300;
+
+/// The body with these points and faces, a piece at a time and the right way
+/// out, and whether it closes. If it is `whole` its lines are worked out, and
+/// what no one would see is left out; one to be cut must wait for that.
+fn shaped(
+    pieces: usize,
+    read: &[[f32; 3]],
+    faces: &[(usize, [u32; 3])],
+    whole: bool,
+    modelled: bool,
+    place: &dyn Fn(V3) -> V3,
+) -> (Vec<Body>, bool) {
+    // All its pieces share one set of points until they are the right way out:
+    // a door's glass and leaf may only close together.
+    let mut weld = Weld::default();
+    let met: Vec<u32> = read.iter().map(|p| weld.point(place(p.map(f64::from)))).collect();
+    let mut points = weld.points();
+    let mut tris: Vec<(usize, [u32; 3])> = faces
+        .iter()
+        .map(|&(piece, t)| (piece, t.map(|i| met[i as usize])))
+        .filter(|(_, t)| t[0] != t[1] && t[1] != t[2] && t[2] != t[0])
+        .collect();
+    let mut closed = outward(&points, &mut tris);
+    let mut shown = Default::default();
+    if whole {
+        // The corners each face was read with, in the order of its points now.
+        let sorted = |mut t: [u32; 3]| {
+            t.sort_unstable();
+            t
+        };
+        let mut own: Map<[u32; 3], [u32; 3]> = Map::with_capacity_and_hasher(faces.len(), Default::default());
+        for (_, t) in faces {
+            let mut t = *t;
+            t.sort_unstable_by_key(|&i| met[i as usize]);
+            own.insert(t.map(|i| met[i as usize]), t);
+        }
+        let corners: Vec<[u32; 3]> = tris
+            .iter()
+            .map(|(_, t)| {
+                let key = sorted(*t);
+                let read = own.get(&key).copied().unwrap_or(key);
+                t.map(|i| read[key.iter().position(|&k| k == i).unwrap_or(0)])
+            })
+            .collect();
+        shown = lines(&points, &tris, &corners, modelled);
+        if tris.len() > PLENTY {
+            settle(&mut points, &mut tris, &mut shown, PLENTY);
+            closed &= closes(&points, &tris);
+        }
+    }
+    // Which way the surface looks at each corner that no line parts it at.
+    let corners = if whole { parted(points.len(), &tris, &shown) } else { Vec::new() };
+    #[derive(Clone, Default)]
+    struct Look {
+        first: V3,
+        sum: V3,
+        bent: bool,
+    }
+    let count = corners.iter().flatten().max().map_or(0, |&c| c as usize + 1);
+    let mut looks: Vec<Look> = vec![Look::default(); count];
+    for ((_, t), own) in tris.iter().zip(&corners) {
+        let p = t.map(|i| points[i as usize]);
+        let Some(n) = unit(cross(sub(p[1], p[0]), sub(p[2], p[0]))) else {
+            continue;
+        };
+        for k in 0..3 {
+            // Each face counts by the angle it fills, however it is cut up.
+            let sides = (unit(sub(p[(k + 1) % 3], p[k])), unit(sub(p[(k + 2) % 3], p[k])));
+            let (Some(a), Some(b)) = sides else { continue };
+            let angle = dot(a, b).clamp(-1.0, 1.0).acos();
+            let look = &mut looks[own[k] as usize];
+            if look.first == [0.0; 3] {
+                look.first = n;
+            }
+            look.bent |= dot(look.first, n) < 0.9999;
+            look.sum = std::array::from_fn(|i| look.sum[i] + n[i] * angle);
+        }
+    }
+    let bodies = (0..pieces)
+        .map(|piece| {
+            let mine = || tris.iter().enumerate().filter(move |(_, t)| t.0 == piece);
+            let mut tri = Tri::default();
+            let mut names: Vec<u32> = Vec::new();
+            let mut own: Map<u32, u32> = Map::default();
+            for (_, (_, t)) in mine() {
+                tri.t.push(t.map(|i| {
+                    *own.entry(i).or_insert_with(|| {
+                        tri.v.push(points[i as usize]);
+                        names.push(i);
+                        (tri.v.len() - 1) as u32
+                    })
+                }));
+            }
+            if !whole {
+                return Body { tri, ..Body::default() };
+            }
+            let edges = drawn_edges(&tri, &|(a, b), _| {
+                let (a, b) = (names[a as usize], names[b as usize]);
+                shown.contains(&(a.min(b), a.max(b)))
+            });
+            // A point where a curved surface ends is there for that and for
+            // what it ends at.
+            let mut ways = vec![[0.0; 3]; tri.v.len()];
+            let mut bent: Map<u32, u32> = Map::default();
+            for (at, (k, (_, t))) in mine().enumerate() {
+                for c in 0..3 {
+                    let look = &looks[corners[k][c] as usize];
+                    let Some(n) = look.bent.then(|| unit(look.sum)).flatten() else {
+                        continue;
+                    };
+                    tri.t[at][c] = *bent.entry(corners[k][c]).or_insert_with(|| {
+                        tri.v.push(points[t[c] as usize]);
+                        ways.push(n);
+                        (tri.v.len() - 1) as u32
+                    });
+                }
+            }
+            // Leave out the points no face uses any more.
+            let mut new = vec![u32::MAX; tri.v.len()];
+            let mut body = Body { edges, ..Body::default() };
+            for t in &tri.t {
+                body.tri.t.push(t.map(|i| {
+                    if new[i as usize] == u32::MAX {
+                        new[i as usize] = body.tri.v.len() as u32;
+                        body.tri.v.push(tri.v[i as usize]);
+                        body.looks.push(ways[i as usize]);
+                    }
+                    new[i as usize]
+                }));
+            }
+            body
+        })
+        .collect();
+    (bodies, closed)
 }
 
 /// Bodies of every element. A model far from its origin is moved near it, so
@@ -722,6 +1005,7 @@ pub fn build(model: &IfcModel, step: &mut dyn FnMut(usize, usize)) -> Meshes {
         })
         .collect();
     let total = doc.nodes.len();
+    let mut shapes: Map<u64, Vec<Rc<Shape>>> = Map::default();
     for (count, node) in doc.nodes.iter().enumerate() {
         if count % 256 == 0 {
             step(count, total);
@@ -730,82 +1014,109 @@ pub fn build(model: &IfcModel, step: &mut dyn FnMut(usize, usize)) -> Meshes {
         else {
             continue;
         };
-        let Some(IfcEntity::BuildingElement { location_feet, .. }) =
+        let Some(IfcEntity::BuildingElement { location_feet, property_set, .. }) =
             model.entities.get(extras.entity_index)
         else {
             continue;
         };
         let origin = location_feet.unwrap_or([0.0; 3]);
-        // All its pieces share one set of points until they are the right way
-        // out: a door's glass and leaf may only close together.
         let prims = &doc.meshes[mesh].primitives;
-        let mut weld = Weld::default();
-        let mut tris: Vec<(usize, [u32; 3])> = Vec::new();
+        // Each piece's points as the file has them, and its faces.
+        let mut read: Vec<[f32; 3]> = Vec::new();
+        let mut faces: Vec<(usize, [u32; 3])> = Vec::new();
+        let mut firsts: Vec<(usize, u32)> = Vec::new();
         for (piece, prim) in prims.iter().enumerate() {
-            let (Some(&pa), Some(ia)) = (prim.attributes.get("POSITION"), prim.indices) else {
+            let (Some(&at), Some(ia)) = (prim.attributes.get("POSITION"), prim.indices) else {
                 continue;
             };
-            let (pa, ia) = (&doc.accessors[pa], &doc.accessors[ia]);
-            let base = doc.buffer_views[pa.buffer_view].byte_offset + pa.byte_offset;
-            // The shared cube stands half its height above its placement; its
-            // matrix says so, and only it has a scale.
-            let cube = prim.attributes.get("POSITION") == Some(&0);
-            let lift = if cube { f64::from(m[10]) * 0.5 } else { 0.0 };
-            let points: Vec<V3> = (0..pa.count)
-                .map(|i| {
-                    let p = [0, 4, 8].map(|k| f64::from(f32_at(base + i * 12 + k)));
-                    let r = |row: usize| {
-                        f64::from(m[row]) * p[0]
-                            + f64::from(m[4 + row]) * p[1]
-                            + f64::from(m[8 + row]) * p[2]
-                    };
-                    [
-                        r(0) + origin[0] + out.shift[0],
-                        r(1) + origin[1] + out.shift[1],
-                        r(2) + origin[2] + out.shift[2] + lift,
-                    ]
-                })
-                .collect();
+            let (pa, ia) = (&doc.accessors[at], &doc.accessors[ia]);
+            // Its pieces mostly pick from one list of points.
+            let first = firsts.iter().find(|f| f.0 == at).map(|f| f.1).unwrap_or_else(|| {
+                let base = doc.buffer_views[pa.buffer_view].byte_offset + pa.byte_offset;
+                firsts.push((at, read.len() as u32));
+                read.extend((0..pa.count).map(|i| [0, 4, 8].map(|k| f32_at(base + i * 12 + k))));
+                firsts[firsts.len() - 1].1
+            });
             let at = doc.buffer_views[ia.buffer_view].byte_offset + ia.byte_offset;
-            let index = |i: usize| -> usize {
+            let index = |i: usize| -> u32 {
                 match ia.component_type {
-                    5123 => usize::from(u16::from_le_bytes([bin[at + i * 2], bin[at + i * 2 + 1]])),
+                    5123 => u32::from(u16::from_le_bytes([bin[at + i * 2], bin[at + i * 2 + 1]])),
                     _ => u32::from_le_bytes([
                         bin[at + i * 4],
                         bin[at + i * 4 + 1],
                         bin[at + i * 4 + 2],
                         bin[at + i * 4 + 3],
-                    ]) as usize,
+                    ]),
                 }
             };
-            for t in 0..ia.count / 3 {
-                let (a, b, c) = (index(t * 3), index(t * 3 + 1), index(t * 3 + 2));
-                if a < points.len() && b < points.len() && c < points.len() {
-                    weld.tri(points[a], points[b], points[c]);
-                }
-            }
-            tris.extend(weld.out.t.drain(..).map(|t| (piece, t)));
+            faces.extend(
+                (0..ia.count / 3)
+                    .map(|t| [index(t * 3), index(t * 3 + 1), index(t * 3 + 2)])
+                    .filter(|t| t.iter().all(|&i| (i as usize) < pa.count))
+                    .map(|t| (piece, t.map(|i| first + i))),
+            );
         }
-        let points = weld.out.v;
-        let closed = outward(&points, &mut tris);
-        for (piece, prim) in prims.iter().enumerate() {
-            let mut body = Tri::default();
-            let mut own: HashMap<u32, u32> = HashMap::new();
-            for (_, t) in tris.iter().filter(|t| t.0 == piece) {
-                body.t.push(t.map(|i| {
-                    *own.entry(i).or_insert_with(|| {
-                        body.v.push(points[i as usize]);
-                        (body.v.len() - 1) as u32
-                    })
-                }));
+        // The shared cube stands half its height above its placement; its
+        // matrix says so, and only it has a scale.
+        let cube = prims.iter().any(|p| p.attributes.get("POSITION") == Some(&0));
+        let lift = if cube { f64::from(m[10]) * 0.5 } else { 0.0 };
+        let place = |p: V3| -> V3 {
+            let r = |row: usize| {
+                f64::from(m[row]) * p[0] + f64::from(m[4 + row]) * p[1] + f64::from(m[8 + row]) * p[2]
+            };
+            [
+                r(0) + origin[0] + out.shift[0],
+                r(1) + origin[1] + out.shift[1],
+                r(2) + origin[2] + out.shift[2] + lift,
+            ]
+        };
+        let (bodies, closed): (Vec<Body>, bool) = match cuts.get(&extras.entity_index) {
+            Some(prisms) => {
+                let (bodies, closed) = shaped(prims.len(), &read, &faces, false, false, &place);
+                let bodies = bodies.into_iter().map(|Body { mut tri, .. }| {
+                    for prism in prisms {
+                        let mut prism = prism.clone();
+                        for k in 0..3 {
+                            prism.o[k] += out.shift[k];
+                        }
+                        tri = subtract(&tri, &prism);
+                    }
+                    Body { looks: vec![[0.0; 3]; tri.v.len()], edges: feature_edges(&tri), tri }
+                });
+                (bodies.collect(), closed)
             }
-            for prism in cuts.get(&extras.entity_index).into_iter().flatten() {
-                let mut prism = prism.clone();
-                for k in 0..3 {
-                    prism.o[k] += out.shift[k];
-                }
-                body = subtract(&body, &prism);
+            None => {
+                let same = shapes.entry(mark(&faces)).or_default();
+                let found = same.iter().find_map(|s| Some((s.clone(), Laid::between(&s.read, &read, s.three)?)));
+                let (shape, laid) = found.unwrap_or_else(|| {
+                    let modelled = property_set.as_ref().is_some_and(|set| {
+                        set.properties.iter().any(|p| {
+                            p.name == "BodySource"
+                                && matches!(&p.value, PropertyValue::Text(t) if t.starts_with("saved_graphics"))
+                        })
+                    });
+                    let (bodies, closed) = shaped(prims.len(), &read, &faces, true, modelled, &|p| p);
+                    let shape = Rc::new(Shape { three: three(&read), read, bodies, closed });
+                    same.push(shape.clone());
+                    (shape, Laid::default())
+                });
+                let there = |p: V3| place(laid.at(p));
+                let still = there([0.0; 3]);
+                let bodies = shape.bodies.iter().map(|body| {
+                    let mut tri = Tri { v: body.tri.v.iter().map(|&p| there(p)).collect(), t: body.tri.t.clone() };
+                    if laid.mirrored {
+                        tri.t.iter_mut().for_each(|t| t.swap(1, 2));
+                    }
+                    Body {
+                        tri,
+                        looks: body.looks.iter().map(|&n| unit(sub(there(n), still)).unwrap_or_default()).collect(),
+                        edges: body.edges.iter().map(|e| e.map(there)).collect(),
+                    }
+                });
+                (bodies.collect(), shape.closed)
             }
+        };
+        for (Body { tri: body, looks, edges }, prim) in bodies.iter().zip(prims) {
             if body.t.is_empty() {
                 continue;
             }
@@ -823,17 +1134,20 @@ pub fn build(model: &IfcModel, step: &mut dyn FnMut(usize, usize)) -> Meshes {
                 | byte(rgba[1], true) << 8
                 | byte(rgba[2], true) << 16
                 | byte(rgba[3], false) << 24;
-            let edges = feature_edges(&body);
             let v0 = out.pos.len() / 3;
             let i0 = out.idx.len();
             let e0 = out.edges.len() / 3;
             for p in &body.v {
                 out.pos.extend(p.map(|c| (c * FT) as f32));
             }
+            for n in looks {
+                let [x, y, z] = n.map(|c| (c * 127.0).round() as i8);
+                out.nrm.extend([x, y, z, if *n == [0.0; 3] { 0 } else { 127 }]);
+            }
             for t in &body.t {
                 out.idx.extend_from_slice(t);
             }
-            for e in &edges {
+            for e in edges {
                 for p in e {
                     out.edges.extend(p.map(|c| (c * FT) as f32));
                 }

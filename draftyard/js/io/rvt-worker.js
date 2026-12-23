@@ -31,11 +31,11 @@ onmessage = async ({ data: { file, name, key, units, wasm } }) => {
     f.convert(step, all);
     step('sort');
     const model = JSON.parse(f.model()), report = JSON.parse(f.report()), materials = JSON.parse(f.materials());
-    const pos = f.positions(), idx = f.indices(), edge = f.edges(), parts = f.parts();
+    const pos = f.positions(), nrm = f.normals(), idx = f.indices(), edge = f.edges(), parts = f.parts();
     f.free();
     const own = unitsOf(report?.diagnostics?.decoded?.project_display_units), title = model.project && !/^project name$/i.test(model.project.trim()) ? model.project.trim() : name.replace(/\.[^.]+$/, '');
-    const p = toProject({ name: title, key, units: own || units, model, materials, pos, idx, edge, parts }, (n, of) => step('sort', n, of));
-    postMessage({ type: 'done', data: p.doc.toJSON(), blob: p.blob, start: p.start, report: summary(name, info, report, p, all) }, [pos.buffer, idx.buffer, edge.buffer]);
+    const p = toProject({ name: title, key, units: own || units, model, materials, pos, nrm, idx, edge, parts }, (n, of) => step('sort', n, of));
+    postMessage({ type: 'done', data: p.doc.toJSON(), blob: p.blob, start: p.start, report: summary(name, info, report, p, all) }, [pos.buffer, nrm.buffer, idx.buffer, edge.buffer]);
   } catch (e) {
     console.error(e);
     postMessage({ type: 'failed', message: String(e?.message || e), info });
@@ -47,7 +47,7 @@ function summary(name, info, r, p, all) {
   const d = r?.diagnostics || {};
   return {
     file: name, version: info.version, build: info.build, saved: info.saved, support: d.input?.release_support, counts: p.counts, all, rough: p.rough, apart: !!p.main,
-    levels: p.doc.levels().length, shapeless: p.none, rooms: p.spare,
+    levels: p.doc.levels().length, shapeless: p.none, holed: p.some, rooms: p.spare,
     phase: d.room_phase_fallback?.phase, partial: !!r?.partial,
     skipped: (d.skipped || []).map(s => ({ reason: s.reason, count: s.count, classes: Object.entries(s.classes || {}).sort((a, b) => b[1] - a[1]).slice(0, 6), phase: s.phase })).slice(0, 40),
     warnings: (d.warnings || []).slice(0, 40), notes: (r?.notes || []).slice(0, 40),

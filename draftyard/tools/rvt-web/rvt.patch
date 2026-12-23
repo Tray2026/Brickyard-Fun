@@ -1,0 +1,1161 @@
+--- a/src/compression.rs
++++ b/src/compression.rs
+@@ -372,7 +372,18 @@
+         let mut chunk_ends = Vec::new();
+         let mut members = Vec::new();
+         let mut shortfall = InflateShortfall::default();
+-        if cfg!(target_arch = "wasm32") {
++        // Draftyard: a large stream is inflated straight into a buffer sized
++        // from a sample of its members, so that it is held once, not twice.
++        let sized = if cfg!(target_arch = "wasm32") && prepared.len() > (8 << 20) {
++            sampled_size(prepared, limits)
++        } else {
++            None
++        };
++        if let Some(size) = sized.filter(|size| *size <= aggregate) {
++            // What isn't had now is had as the buffer grows, as elsewhere.
++            let _ = concat.try_reserve_exact(size);
++        }
++        if cfg!(target_arch = "wasm32") && concat.capacity() == 0 {
+             let (chunks, left_out) = inflate_all_members_with_limits(prepared, limits, aggregate);
+             shortfall = left_out;
+             let total: usize = chunks.iter().map(|(_, _, chunk)| chunk.len()).sum();
+@@ -387,6 +398,10 @@
+         } else {
+             let mut total = 0usize;
+             for offset in find_gzip_offsets(prepared) {
++                if sized.is_some() && concat.capacity() - concat.len() < (1 << 20) {
++                    // The sample fell short: grow by a little, not to double.
++                    let _ = concat.try_reserve_exact(concat.len() / 16 + (1 << 20));
++                }
+                 let start = concat.len();
+                 match inflate_member_into(prepared, offset, limits, &mut concat) {
+                     Ok(consumed) => {
+@@ -901,6 +916,30 @@
+     hits
+ }
+ 
++/// About how many bytes `data`'s members inflate to, a little over rather than
++/// under, from one in sixteen of them. (Added by Draftyard.)
++fn sampled_size(data: &[u8], limits: InflateLimits) -> Option<usize> {
++    let offsets = find_gzip_offsets(data);
++    let (mut stored, mut inflated, mut squares, mut n) = (0f64, 0f64, 0f64, 0f64);
++    let mut buf = Vec::new();
++    for off in offsets.iter().step_by(16) {
++        buf.clear();
++        if let Ok(consumed) = inflate_member_into(data, *off, limits, &mut buf) {
++            stored += consumed as f64;
++            inflated += buf.len() as f64;
++            squares += (buf.len() as f64).powi(2);
++            n += 1.0;
++        }
++    }
++    if n < 32.0 || stored < 1.0 {
++        return None;
++    }
++    let mean = inflated / n;
++    let spread = ((squares / n - mean * mean).max(0.0) / n).sqrt() / mean;
++    let guess = inflated / stored * data.len() as f64 * (1.02 + 3.0 * spread.min(0.2));
++    Some(guess as usize)
++}
++
+ /// Inflate every GZIP chunk in `data`, concatenating the outputs,
+ /// with bounded per-chunk + aggregate output sizes.
+ ///
+--- a/src/ifc/gltf.rs
++++ b/src/ifc/gltf.rs
+@@ -1013,7 +1013,7 @@
+ /// name (each part's triangles and material,
+ /// [`super::IfcModel::part_materials`]), and return the spans. Empty, and
+ /// `mesh` left as it was, when the runs do not cover its triangles exactly or
+-/// name one material only.
++/// none names a material.
+ fn order_by_material(mesh: &mut body_geometry::Mesh, runs: &[super::PartRun]) -> Vec<MaterialRun> {
+     let total: usize = runs.iter().map(|run| run.triangles).sum();
+     // A face set is drawn two-sided: its triangles, then each again wound the
+@@ -1041,7 +1041,7 @@
+             at += run.triangles;
+         }
+     }
+-    if groups.len() < 2 {
++    if groups.keys().all(Option::is_none) {
+         return Vec::new();
+     }
+     let mut triangles = Vec::with_capacity(total * copies);
+--- a/src/ifc/saved_meshes.rs
++++ b/src/ifc/saved_meshes.rs
+@@ -81,6 +81,10 @@
+ use std::collections::{BTreeMap, BTreeSet};
+ use std::num::NonZeroUsize;
+ 
++/// Why a shape from before Revit 2023 was not used: it reaches out of the box
++/// its element's record gives.
++const SAVED_MESH_OUTSIDE_BOX: &str = "outside_its_box";
++
+ /// `BodySource` of a body drawn from the element's saved graphics.
+ pub const SAVED_MESH_BODY_SOURCE: &str = "saved_graphics_mesh";
+ 
+@@ -309,8 +313,10 @@
+ 
+ /// Releases on which a saved part's render style is read as a material's
+ /// ElementId (#2112): 2024, the release of the BIM4LCA files that measured it
+-/// (42,020 of the office's 42,068 door, window and light parts).
+-const PART_STYLE_REVIT_VERSIONS: &[u32] = &[2024];
++/// (42,020 of the office's 42,068 door, window and light parts), and those of
++/// the files of 2015 to 2020, 2022, 2023 and 2025 in which nearly every part's
++/// names a material of the file.
++const PART_STYLE_REVIT_VERSIONS: std::ops::RangeInclusive<u32> = 2015..=2027;
+ 
+ /// Each material's index in the model's materials, by its ElementId, where the
+ /// model holds a material of that name whose colour it read (#2112), as the glTF
+@@ -327,7 +333,13 @@
+         return BTreeMap::new();
+     };
+     let declared = crate::elem_table::declared_ids(&records);
+-    let Ok(names) = crate::partition_materials::scan_material_names(rf, release, &declared) else {
++    let names = if release <= 2023 {
++        crate::partition_materials::scan_materials_32(rf, release, &declared).1
++    } else if let Ok(names) =
++        crate::partition_materials::scan_material_names(rf, release, &declared)
++    {
++        names
++    } else {
+         return BTreeMap::new();
+     };
+     let by_name: BTreeMap<&str, usize> = model
+@@ -344,17 +356,11 @@
+ }
+ 
+ /// The runs of a body's triangles part by part, as [`local_mesh`] lays them
+-/// out, a see-through part's run naming its material; `None` unless at least
+-/// one part is see-through and at least one is not, where one alpha for the
+-/// whole body would draw it all glass or none. An opaque part names no
+-/// material and keeps the element's: on the BIM4LCA files a door's opaque
+-/// parts name materials Revit's own export does not style that door with
+-/// (steel on 66 of the office's doors, pine on 11 of the housing's windows),
+-/// while every see-through part's name is one it does (RE-500, row 6).
++/// out, each naming the material Revit draws that part in; `None` where no part
++/// names one.
+ fn part_material_runs(
+     primitives: &[Primitive],
+     styles: &BTreeMap<i64, usize>,
+-    materials: &[super::MaterialInfo],
+ ) -> Option<Vec<super::PartRun>> {
+     let runs: Vec<super::PartRun> = primitives
+         .iter()
+@@ -371,30 +377,125 @@
+         })
+         .filter(|run| run.triangles > 0)
+         .collect();
+-    // See-through as the glTF writer draws it: an alpha below 1 in f32, so that a
+-    // transparency of 2.35e-38 (the "Render Material" ones) is opaque.
+-    let clear = |run: &super::PartRun| {
+-        run.material_index
+-            .and_then(|index| materials.get(index)?.transparency)
+-            .is_some_and(|t| t.is_finite() && ((1.0 - t.clamp(0.0, 1.0)) as f32) < 1.0)
+-    };
+-    if !(runs.iter().any(clear) && !runs.iter().all(clear)) {
++    runs.iter()
++        .any(|run| run.material_index.is_some())
++        .then_some(runs)
++}
++
++/// How far a shape may reach past the box its element's record gives, feet.
++const BOX_SLACK_FEET: f64 = 0.1;
++
++/// How much of the box an element is drawn as `primitives` take up along each
++/// axis of the model, 1 for all of it, or `None` where they reach out of it. The
++/// box comes from the element's own record and not from its graphics, so it
++/// tells whether those were read rightly. A roof's holds its reference surface
++/// and not its thickness.
++fn share_of_box(entity: &IfcEntity, primitives: &[Primitive]) -> Option<[f64; 3]> {
++    let IfcEntity::BuildingElement {
++        ifc_type,
++        location_feet: Some(origin),
++        rotation_radians,
++        extrusion: Some(extrusion),
++        ..
++    } = entity
++    else {
+         return None;
++    };
++    let (sin, cos) = rotation_radians.unwrap_or(0.0).sin_cos();
++    let span = |points: &mut dyn Iterator<Item = [f64; 3]>| {
++        points.fold(
++            ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]),
++            |(lo, hi), p| {
++                (
++                    std::array::from_fn(|k| lo[k].min(p[k])),
++                    std::array::from_fn(|k| hi[k].max(p[k])),
++                )
++            },
++        )
++    };
++    let body = super::body_geometry::extrusion_mesh(extrusion)?;
++    let (from, to) = span(&mut body.vertices.iter().map(|p| {
++        [
++            origin[0] + p[0] * cos - p[1] * sin,
++            origin[1] + p[0] * sin + p[1] * cos,
++            origin[2] + p[2],
++        ]
++    }));
++    let (lo, hi) = span(&mut primitives.iter().flat_map(|p| p.vertices.iter().copied()));
++    let slack = [
++        BOX_SLACK_FEET,
++        BOX_SLACK_FEET,
++        if ifc_type == "IFCROOF" {
++            3.0
++        } else {
++            BOX_SLACK_FEET
++        },
++    ];
++    (0..3)
++        .all(|k| lo[k] >= from[k] - slack[k] && hi[k] <= to[k] + slack[k])
++        .then(|| std::array::from_fn(|k| (hi[k] - lo[k]) / (to[k] - from[k]).max(1e-6)))
++}
++
++/// Whether what was read of a shape stands for its element better than a box
++/// does: at least two in three of its faces and, where more than single faces
++/// is missing, most of the box's size every way.
++fn worth_drawing(entity: &IfcEntity, meshes: &GraphicsMeshes) -> bool {
++    let missing = meshes
++        .diagnostics
++        .iter()
++        .filter(|d| leaves_partial(d))
++        .count();
++    share_of_box(entity, &meshes.primitives).is_some_and(|share| {
++        meshes.refused_faces * 3 <= meshes.tried_faces
++            && (missing <= meshes.refused_faces || share.iter().all(|s| *s >= 0.7))
++    })
++}
++
++/// Draw the element at `index` as the part of its shape that was read, or say
++/// why it keeps its box.
++fn draw_what_was_read(
++    model: &mut IfcModel,
++    index: usize,
++    meshes: &GraphicsMeshes,
++    reason: String,
++    report: &mut SavedMeshReport,
++) -> Result<(), String> {
++    if meshes.primitives.is_empty() || !worth_drawing(&model.entities[index], meshes) {
++        report.partial += 1;
++        return Err(reason);
++    }
++    let IfcEntity::BuildingElement {
++        location_feet: Some(origin),
++        rotation_radians,
++        solid_shape,
++        property_set: Some(set),
++        ..
++    } = &mut model.entities[index]
++    else {
++        return Err(reason);
++    };
++    let (vertices_feet, triangles) = local_mesh(&meshes.primitives, *origin, *rotation_radians);
++    if triangles.is_empty() {
++        return Err(reason);
++    }
++    report.replaced += 1;
++    report.triangles += triangles.len();
++    *solid_shape = Some(SolidShape::TriangulatedFaceSet {
++        vertices_feet,
++        triangles,
++    });
++    for property in &mut set.properties {
++        if property.name == "BodySource" {
++            property.value = PropertyValue::Text(SAVED_MESH_PARTIAL_BODY_SOURCE.into());
++        }
+     }
+-    Some(
+-        runs.into_iter()
+-            .map(|run| super::PartRun {
+-                material_index: if clear(&run) {
+-                    run.material_index
+-                } else {
+-                    None
+-                },
+-                ..run
+-            })
+-            .collect(),
+-    )
++    Ok(())
+ }
+ 
++/// `BodySource` of a body drawn from saved graphics some faces of which were
++/// not read.
++pub const SAVED_MESH_PARTIAL_BODY_SOURCE: &str = "saved_graphics_mesh_partial";
++
+ /// Which bounding-box bodies [`attach_scoped_with_control`] replaces.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ #[non_exhaustive]
+@@ -727,8 +828,11 @@
+         max_graph_values: limits.max_graph_values.get(),
+         max_graph_objects: 1_000_000,
+         value_source: Some("saved_graphics"),
++        releases: crate::native_document::NATIVE_RELEASES,
++        deferred_history_episodes: rf.layout_release().is_ok_and(|release| release < 2023),
+         ..Default::default()
+     };
++    let older = rf.layout_release().is_ok_and(|release| release < 2023);
+     // RE-387: the volume of each body drawn from a mesh of flat faces.
+     let mut volumes: Vec<(usize, f64)> = Vec::new();
+     // RE-418, RE-404: each curtain mullion's mesh read as a prism along its own axis.
+@@ -764,7 +868,6 @@
+     // #2112: each saved part's render style is a material's ElementId; its
+     // transparency is that material's, as the model read it by name.
+     let style_materials = part_style_materials(rf, model);
+-    let part_material_info = model.materials.clone();
+     let mut part_runs: Vec<(usize, Vec<super::PartRun>)> = Vec::new();
+     // Each element is taken as it is meshed and its decoded graphs freed with
+     // its batch of shared symbols, rather than all held until the last one is
+@@ -791,8 +894,24 @@
+                 let reason = partial_refusal(&element.meshes)
+                     .unwrap_or_else(|| COLLAPSED_RULED_CATEGORY_REFUSAL.into());
+                 if let Some(indices) = by_id.get(&element.identity.element_id) {
+-                    report.partial += indices.len();
+-                    refusals.extend(indices.iter().map(|index| (*index, reason.clone())));
++                    if let [index] = indices[..] {
++                        match draw_what_was_read(
++                            model,
++                            index,
++                            &element.meshes,
++                            reason.clone(),
++                            &mut report,
++                        ) {
++                            Ok(()) => part_runs.extend(
++                                part_material_runs(&element.meshes.primitives, &style_materials)
++                                    .map(|runs| (index, runs)),
++                            ),
++                            Err(reason) => refusals.push((index, reason)),
++                        }
++                    } else {
++                        report.partial += indices.len();
++                        refusals.extend(indices.iter().map(|index| (*index, reason.clone())));
++                    }
+                 }
+                 if let Some(&index) = hosts.get(&element.identity.element_id) {
+                     report.embed_partial += 1;
+@@ -931,8 +1050,16 @@
+                 return Ok(());
+             }
+             if let Some(partial) = partial {
+-                report.partial += 1;
+-                refusals.push((*index, partial));
++                match draw_what_was_read(model, *index, &element.meshes, partial, &mut report) {
++                    Ok(()) => part_runs.extend(
++                        part_material_runs(primitives, &style_materials).map(|runs| (*index, runs)),
++                    ),
++                    Err(partial) => refusals.push((*index, partial)),
++                }
++                return Ok(());
++            }
++            if older && share_of_box(&model.entities[*index], primitives).is_none() {
++                refusals.push((*index, SAVED_MESH_OUTSIDE_BOX.to_string()));
+                 return Ok(());
+             }
+             let IfcEntity::BuildingElement {
+@@ -951,14 +1078,7 @@
+                 refusals.push((*index, SAVED_MESH_NO_TRIANGLES.to_string()));
+                 return Ok(());
+             }
+-            let has_parts = matches!(
+-                ifc_type.to_ascii_uppercase().as_str(),
+-                "IFCDOOR" | "IFCWINDOW" | "IFCLIGHTFIXTURE"
+-            );
+-            if let Some(runs) = has_parts
+-                .then(|| part_material_runs(primitives, &style_materials, &part_material_info))
+-                .flatten()
+-            {
++            if let Some(runs) = part_material_runs(primitives, &style_materials) {
+                 part_runs.push((*index, runs));
+             }
+             let volume = all_faces_flat(primitives)
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -211,6 +211,10 @@
+     reason = "without unstable-research, research code only the probes call is unreachable"
+ )]
+ mod research;
++/// The shapes Revit saved for its own views, for a program that shows them.
++pub mod saved_shapes {
++    pub use crate::native_saved_mesh::{Primitive, REFINE, Refine};
++}
+ 
+ #[allow(
+     unused_imports,
+--- a/src/reader.rs
++++ b/src/reader.rs
+@@ -18,11 +18,22 @@
+ use std::{
+     collections::{BTreeMap, BTreeSet},
+     fs::File,
+-    io::{Cursor, Read},
++    io::{Cursor, Read, Seek},
+     path::Path,
+     sync::Arc,
+ };
+ 
++/// Where the bytes of a file come from: memory, or something that fetches them
++/// as they are asked for. (Added by Draftyard.)
++pub trait Source:
++    Read + Seek + Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe
++{
++}
++impl<T: Read + Seek + Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe> Source
++    for T
++{
++}
++
+ /// Default maximum file size accepted by [`RevitFile::open`].
+ ///
+ /// 2 GiB is above any real-world Revit project we've observed
+@@ -172,7 +183,7 @@
+ 
+ /// Opened Revit file. Holds the CFB handle + cached stream bytes.
+ pub struct RevitFile {
+-    cfb: CompoundFile<Cursor<Vec<u8>>>,
++    cfb: CompoundFile<Box<dyn Source>>,
+     /// Limits to apply on subsequent reads. Copied from the
+     /// `OpenLimits` passed at construction; defaults to
+     /// `OpenLimits::default()` for back-compat `open`/`open_bytes`.
+@@ -186,6 +197,8 @@
+     /// the handle — `RevitFile` never writes — so one inflate serves
+     /// all of them.
+     inflated: std::collections::HashMap<String, Arc<compression::InflatedStream>>,
++    /// Every partition as stored, its checksum pages stripped.
++    prepared: std::collections::HashMap<String, Arc<Vec<u8>>>,
+     /// The inflated bytes `inflated` holds, kept under
+     /// [`INFLATED_MEMO_BUDGET_BYTES`].
+     inflated_bytes: u64,
+@@ -296,6 +309,16 @@
+     /// export's model and its diagnostics both ask for them.
+     project_units_memo:
+         Option<Arc<Result<Option<crate::native_project_units::ProjectUnits>, String>>>,
++    /// Materials of a 32-bit release, with the ids they were read for, and the
++    /// levels: an export asks for both several times over, each time reading
++    /// through every partition. (Added by Draftyard.)
++    #[allow(clippy::type_complexity)]
++    pub(crate) materials_32: Option<(
++        u32,
++        BTreeSet<u32>,
++        (BTreeSet<u32>, BTreeMap<u32, String>),
++    )>,
++    pub(crate) levels_memo: Option<(u32, Vec<crate::partition_level_records::PartitionLevel>)>,
+     /// Memoised material names (RE-58, RE-203), by release and the hash of
+     /// the declared ids they were read for: half a dozen material steps of
+     /// an export each asked for them.
+@@ -533,17 +556,35 @@
+     /// # Ok::<(), Box<dyn std::error::Error>>(())
+     /// ```
+     pub fn open_bytes_with_limits(bytes: Vec<u8>, limits: OpenLimits) -> Result<Self> {
+-        if (bytes.len() as u64) > limits.max_file_bytes {
++        let size = bytes.len() as u64;
++        Self::open_source_with_limits(Box::new(Cursor::new(bytes)), size, limits)
++    }
++
++    /// Open a file of `size` bytes from anything that can be read and sought,
++    /// so that a large one need not be held in memory whole. (Added by
++    /// Draftyard.)
++    pub fn open_source_with_limits(
++        mut source: Box<dyn Source>,
++        size: u64,
++        limits: OpenLimits,
++    ) -> Result<Self> {
++        if size > limits.max_file_bytes {
+             return Err(Error::TooLarge {
+                 what: "the in-memory buffer".into(),
+-                size: bytes.len() as u64,
++                size,
+                 limit: limits.max_file_bytes,
+             });
+         }
+-        if bytes.len() < 8 || bytes[..8] != [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1] {
++        let mut magic = [0u8; 8];
++        if size < 8 {
++            return Err(Error::NotACfbFile);
++        }
++        source.read_exact(&mut magic)?;
++        source.rewind()?;
++        if magic != [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1] {
+             return Err(Error::NotACfbFile);
+         }
+-        let cfb = CompoundFile::open(Cursor::new(bytes)).map_err(|e| Error::Cfb {
++        let cfb = CompoundFile::open(source).map_err(|e| Error::Cfb {
+             op: "open",
+             path: None,
+             source: e,
+@@ -552,6 +593,7 @@
+             cfb,
+             limits,
+             inflated: std::collections::HashMap::new(),
++            prepared: std::collections::HashMap::new(),
+             inflated_bytes: 0,
+             partitions_inflated: BTreeSet::new(),
+             partition_strings: None,
+@@ -581,6 +623,8 @@
+             schema_classes_memo: None,
+             layout_release_memo: None,
+             project_units_memo: None,
++            materials_32: None,
++            levels_memo: None,
+             material_names: std::collections::HashMap::new(),
+             material_appearances: std::collections::HashMap::new(),
+             category_style_materials: None,
+@@ -976,16 +1020,13 @@
+         if let Some(cached) = self.inflated.get(name) {
+             return Ok(Arc::clone(cached));
+         }
+-        let raw = self.read_stream(name)?;
+-        let stored_len = raw.len();
++        let prepared = self.read_prepared_stream(name)?;
++        let stored_len = self.stream_size(name).unwrap_or(0) as usize;
+         let limits = self.limits.inflate_limits;
+-        // The stored bytes are stripped where they are and dropped once the
+-        // members are inflated, so the stream is held once beside its
+-        // inflated form, not twice (#1075).
+-        let (inflated, shortfall) = {
+-            let prepared = compression::prepare_stream_owned(name, raw);
+-            compression::InflatedStream::from_prepared_with_limits(&prepared, stored_len, limits)
+-        };
++        // The stored bytes are stripped where they are, so the stream is held
++        // once beside its inflated form, not twice (#1075).
++        let (inflated, shortfall) =
++            compression::InflatedStream::from_prepared_with_limits(&prepared, stored_len, limits);
+         if shortfall.members_over_limit > 0 {
+             self.note_unread(UnreadStream {
+                 name: name.to_string(),
+@@ -1108,11 +1149,23 @@
+     /// checksum pages stripped where the stream has them
+     /// ([`compression::prepare_stream_for_inflate`]): one buffer, stripped in
+     /// place, not the stored bytes and a stripped copy of them (#1075).
+-    pub(crate) fn read_prepared_stream(&mut self, name: &str) -> Result<Vec<u8>> {
+-        Ok(compression::prepare_stream_owned(
++    ///
++    /// Partitions are kept: the native readers walk every one of them some
++    /// twenty times over, and reading each afresh left holes in the heap that
++    /// came to more than the partitions themselves.
++    pub(crate) fn read_prepared_stream(&mut self, name: &str) -> Result<Arc<Vec<u8>>> {
++        if let Some(kept) = self.prepared.get(name) {
++            return Ok(Arc::clone(kept));
++        }
++        let prepared = Arc::new(compression::prepare_stream_owned(
+             name,
+             self.read_stream(name)?,
+-        ))
++        ));
++        if name.starts_with("Partitions/") {
++            self.prepared
++                .insert(name.to_string(), Arc::clone(&prepared));
++        }
++        Ok(prepared)
+     }
+ 
+     /// Every offset of `header` in partition `name`'s inflated bytes, in
+--- a/src/research/native_document.rs
++++ b/src/research/native_document.rs
+@@ -409,7 +409,7 @@
+ /// `--large-model` raises). `None` when it is over the limit:
+ /// [`RevitFile::read_stream`] names it in [`RevitFile::unread_streams`], and
+ /// the rest of the file is still read (#1075).
+-fn read_partition(file: &mut RevitFile, name: &str) -> Result<Option<Vec<u8>>> {
++fn read_partition(file: &mut RevitFile, name: &str) -> Result<Option<Arc<Vec<u8>>>> {
+     match file.read_prepared_stream(name) {
+         Ok(prepared) => Ok(Some(prepared)),
+         Err(crate::Error::TooLarge { .. }) => Ok(None),
+--- a/src/research/native_graphics_traversal.rs
++++ b/src/research/native_graphics_traversal.rs
+@@ -561,7 +561,7 @@
+         info.class_name == "InstanceInfo"
+             && info.fields.get("m_GRepId").is_none()
+             && default_representation(&info.fields, self.pre2023)
+-            && read_transform(&info.fields["m_Trf"]).is_ok_and(|t| rotation(&t))
++            && read_transform(&info.fields["m_Trf"]).is_ok_and(|t| keeps_shape(&t))
+     }
+     fn only_curves(&self, index: usize, walk: &mut CurveWalk) -> bool {
+         walk.calls += 1;
+@@ -633,6 +633,18 @@
+         + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+     orthonormal && (determinant - 1.0).abs() <= tolerance
+ }
++/// Whether the 3x3 part of `m` turns, mirrors and sizes a shape without
++/// changing it otherwise: rows square to each other and of one length.
++fn keeps_shape(m: &GraphicsTransform) -> bool {
++    let dot = |a: usize, b: usize| (0..3).map(|k| m[a][k] * m[b][k]).sum::<f64>();
++    let size = dot(0, 0);
++    size.is_finite()
++        && size > 1e-12
++        && (0..3).all(|a| {
++            (dot(a, a) - size).abs() <= size * 1e-6
++                && (0..a).all(|b| dot(a, b).abs() <= size * 1e-6)
++        })
++}
+ /// The `m_forbiddenTarget.m_targets` of the only restricted instance measured
+ /// (RE-397).
+ const DRAWN_HIDDEN_INSTANCE_TARGETS: u64 = 53246;
+--- a/src/research/native_saved_mesh.rs
++++ b/src/research/native_saved_mesh.rs
+@@ -4070,6 +4070,10 @@
+     pub has_collapsed_ruled_profile: bool,
+     pub primitives: Vec<Primitive>,
+     pub diagnostics: Vec<String>,
++    #[serde(default)]
++    pub tried_faces: usize,
++    #[serde(default)]
++    pub refused_faces: usize,
+     pub unbounded_faces: usize,
+     /// Boundary-empty cutout records recognized by an observed saved profile.
+     /// Their source records remain in the native graph; no surface is invented.
+@@ -4156,6 +4160,43 @@
+ ) -> GraphicsMeshes {
+     graphics_impl(g, resolver, detail_level, true, true, false)
+ }
++/// What may be done to the faces of a solid or mesh before it is drawn wherever
++/// it is placed, such as leaving out points that no one would see.
++pub type Refine = fn(&mut Vec<Primitive>);
++/// Set by a program that shows the shapes rather than measures them.
++pub static REFINE: OnceLock<Refine> = OnceLock::new();
++/// A solid or mesh of a shared symbol as it was read, before its placement.
++#[derive(Default)]
++struct Read {
++    primitives: Vec<Primitive>,
++    diagnostics: Vec<String>,
++    failure: Option<String>,
++    tried_faces: usize,
++    refused_faces: usize,
++    empty_trim_faces: usize,
++    unbounded_faces: usize,
++    has_collapsed_ruled_profile: bool,
++    hermite_perimeter: Option<bool>,
++}
++/// What was read of the symbols that several elements place.
++#[derive(Default)]
++struct Kept {
++    parts: BTreeMap<(u64, usize), std::rc::Rc<Read>>,
++    triangles: usize,
++}
++/// The most triangles kept at a time.
++const KEPT_TRIANGLES: usize = 250_000;
++thread_local! {
++    static KEPT: std::cell::RefCell<Option<Kept>> = const { std::cell::RefCell::new(None) };
++}
++/// Runs `work` with each shared symbol's solids read once, however many of the
++/// elements it meshes place them. They must all be of one file.
++pub(crate) fn reading_symbols_once<T>(work: impl FnOnce() -> T) -> T {
++    KEPT.with(|kept| *kept.borrow_mut() = Some(Kept::default()));
++    let out = work();
++    KEPT.with(|kept| *kept.borrow_mut() = None);
++    out
++}
+ fn graphics_impl<'a>(
+     g: &'a ObjectGraph,
+     resolver: &dyn Fn(u64) -> Option<&'a ObjectGraph>,
+@@ -4227,196 +4268,260 @@
+             .or_insert_with(|| PointerIndex::new(g));
+         let oi = selected.object_index;
+         let obj = &g.objects[oi];
+-        let mut decoded = Vec::new();
+-        let mut hermite_perimeter = None;
+-        let result = (|| -> Result<()> {
+-            if obj.class_name == "Geometry" {
+-                for ptr in obj.fields["m_pFaces"]
+-                    .as_array()
+-                    .context("geometry faces")?
+-                {
+-                    let fi = index.resolve(oi, ptr)?.context("null geometry face")?;
+-                    match face_indexed(
+-                        g,
+-                        index,
+-                        fi,
+-                        recover_hermite.then_some(&mut hermite_perimeter),
+-                    )? {
+-                        Some(m) => {
+-                            let face = &g.objects[fi];
+-                            if let Some(si) = index.resolve(fi, &face.fields["m_pSurf"])? {
+-                                let surface = &g.objects[si];
+-                                if surface.class_name == "RuledSurf"
+-                                    && ["m_pProfileCurve1", "m_pProfileCurve2"].iter().any(|name| {
+-                                        surface.fields[*name]["pointer_token"].as_u64() == Some(0)
+-                                    })
+-                                {
+-                                    out.has_collapsed_ruled_profile = true;
++        let kept = selected
++            .source_owner_id
++            .and_then(|id| KEPT.with(|kept| kept.borrow().as_ref()?.parts.get(&(id, oi)).cloned()));
++        let read = kept.unwrap_or_else(|| {
++            let mut read = Read::default();
++            let mut decoded = Vec::new();
++            let mut hermite_perimeter = None;
++            let result = (|| -> Result<()> {
++                if obj.class_name == "Geometry" {
++                    for ptr in obj.fields["m_pFaces"]
++                        .as_array()
++                        .context("geometry faces")?
++                    {
++                        let fi = index.resolve(oi, ptr)?.context("null geometry face")?;
++                        read.tried_faces += 1;
++                        let got = match face_indexed(
++                            g,
++                            index,
++                            fi,
++                            recover_hermite.then_some(&mut hermite_perimeter),
++                        ) {
++                            Ok(got) => got,
++                            Err(e) => {
++                                read.refused_faces += 1;
++                                read.diagnostics.push(format!("object {oi}: {e:#}"));
++                                continue;
++                            }
++                        };
++                        match got {
++                            Some(m) => {
++                                let face = &g.objects[fi];
++                                if let Some(si) = index.resolve(fi, &face.fields["m_pSurf"])? {
++                                    let surface = &g.objects[si];
++                                    if surface.class_name == "RuledSurf"
++                                        && ["m_pProfileCurve1", "m_pProfileCurve2"].iter().any(
++                                            |name| {
++                                                surface.fields[*name]["pointer_token"].as_u64()
++                                                    == Some(0)
++                                            },
++                                        )
++                                    {
++                                        read.has_collapsed_ruled_profile = true;
++                                    }
+                                 }
++                                let normals = if m.normals.len() == m.vertices.len() {
++                                    m.normals.clone()
++                                } else {
++                                    vec![m.normal; m.vertices.len()]
++                                };
++                                decoded.push(Primitive {
++                                    source_owner_id: selected.source_owner_id,
++                                    object_index: oi,
++                                    face_tag: m.face_tag,
++                                    render_style_id: m.render_style_id,
++                                    material_id: None,
++                                    vertices: m.vertices,
++                                    normals,
++                                    triangles: m.triangles,
++                                    hidden: selected.hidden,
++                                    filtered: selected.filtered,
++                                })
+                             }
+-                            let normals = if m.normals.len() == m.vertices.len() {
+-                                m.normals.clone()
+-                            } else {
+-                                vec![m.normal; m.vertices.len()]
+-                            };
+-                            decoded.push(Primitive {
+-                                source_owner_id: selected.source_owner_id,
+-                                object_index: oi,
+-                                face_tag: m.face_tag,
+-                                render_style_id: m.render_style_id,
+-                                material_id: None,
+-                                vertices: m.vertices,
+-                                normals,
+-                                triangles: m.triangles,
+-                                hidden: selected.hidden,
+-                                filtered: selected.filtered,
+-                            })
+-                        }
+-                        None => {
+-                            let empty_trim = empty_trims
+-                                .entry(selected.source_owner_id)
+-                                .or_insert_with(|| {
+-                                    crate::native_empty_faces::EmptyTrimIndex::new(g)
+-                                });
+-                            if empty_trim.is_observed_empty_trim_face(g, fi) {
+-                                out.empty_trim_faces += 1;
+-                            } else {
+-                                out.unbounded_faces += 1;
++                            None => {
++                                let empty_trim =
++                                    empty_trims.entry(selected.source_owner_id).or_insert_with(
++                                        || crate::native_empty_faces::EmptyTrimIndex::new(g),
++                                    );
++                                if empty_trim.is_observed_empty_trim_face(g, fi) {
++                                    read.empty_trim_faces += 1;
++                                } else {
++                                    read.unbounded_faces += 1;
++                                }
+                             }
+                         }
+                     }
+-                }
+-            } else if obj.class_name == "GPolyMesh" {
+-                let ti = index
+-                    .resolve(oi, &obj.fields["m_pFacetedTopology"])?
+-                    .context("faceted topology")?;
+-                let topology = &g.objects[ti];
+-                // FacetedTopology9 derives from FacetedTopology1, which declares
+-                // what FacetedTopology0 does (both derive from
+-                // FloatFacetedTopology and hold `m_facetsArr`), and adds one
+-                // more array, `m_edgeVisFlagsArr`, which is not read (RE-342).
+-                // The same fields serve: points, normals and facets. It is read
+-                // only in the graphics of a file of Revit 2015 to 2022
+-                // (`pre2023`, `graphics_pre2023`: no export reads those), under
+-                // normal binding 2 only, and only where every stored normal
+-                // follows the winding; every other class, binding and release
+-                // stays refused.
+-                let topology_class = topology.class_name.as_str();
+-                ensure!(
+-                    topology_class == "FacetedTopology0"
+-                        || (pre2023 && topology_class == "FacetedTopology9"),
+-                    "unsupported faceted topology"
+-                );
+-                let f = &topology.fields;
+-                let vertices = f["m_pointsArr"]
+-                    .as_array()
+-                    .context("mesh points")?
+-                    .iter()
+-                    .map(point::<3>)
+-                    .collect::<Result<Vec<_>>>()?;
+-                let normals = f["m_normalsArr"]
+-                    .as_array()
+-                    .context("mesh normals")?
+-                    .iter()
+-                    .map(point::<3>)
+-                    .collect::<Result<Vec<_>>>()?;
+-                ensure!(
+-                    matches!(
+-                        (topology_class, f["m_normalsFlag"].as_u64()),
+-                        ("FacetedTopology0", Some(0)) | ("FacetedTopology9", Some(2))
+-                    ),
+-                    "unsupported normal binding"
+-                );
+-                let triangles = f["m_facetsArr"]
+-                    .as_array()
+-                    .context("mesh facets")?
+-                    .iter()
+-                    .map(|v| -> Result<[u32; 3]> {
+-                        let a = v.as_array().context("facet array")?;
+-                        ensure!(a.len() == 3, "nontriangle facet");
+-                        let mut t = [0; 3];
+-                        for i in 0..3 {
+-                            t[i] = u32::try_from(a[i].as_u64().context("facet index")?)?;
+-                            ensure!((t[i] as usize) < vertices.len(), "facet index bounds")
+-                        }
+-                        Ok(t)
+-                    })
+-                    .collect::<Result<Vec<_>>>()?;
+-                if topology_class == "FacetedTopology9" {
++                } else if obj.class_name == "GPolyMesh" {
++                    let ti = index
++                        .resolve(oi, &obj.fields["m_pFacetedTopology"])?
++                        .context("faceted topology")?;
++                    let topology = &g.objects[ti];
++                    // FacetedTopology9 derives from FacetedTopology1, which declares
++                    // what FacetedTopology0 does (both derive from
++                    // FloatFacetedTopology and hold `m_facetsArr`), and adds one
++                    // more array, `m_edgeVisFlagsArr`, which is not read (RE-342).
++                    // The same fields serve: points, normals and facets. It is read
++                    // only in the graphics of a file of Revit 2015 to 2022
++                    // (`pre2023`, `graphics_pre2023`: no export reads those), under
++                    // normal binding 2 only, and only where every stored normal
++                    // follows the winding; every other class, binding and release
++                    // stays refused.
++                    let topology_class = topology.class_name.as_str();
++                    let f = &topology.fields;
+                     ensure!(
+-                        normals_follow_winding(&vertices, &triangles, &normals),
+-                        "stored normals do not follow the winding"
++                        topology_class == "FacetedTopology0"
++                            || (pre2023
++                                && matches!(
++                                    topology_class,
++                                    "FacetedTopology8" | "FacetedTopology9"
++                                )),
++                        "unsupported faceted topology"
+                     );
+-                } else {
++                    let vertices = f["m_pointsArr"]
++                        .as_array()
++                        .context("mesh points")?
++                        .iter()
++                        .map(point::<3>)
++                        .collect::<Result<Vec<_>>>()?;
++                    let normals = f["m_normalsArr"]
++                        .as_array()
++                        .context("mesh normals")?
++                        .iter()
++                        .map(point::<3>)
++                        .collect::<Result<Vec<_>>>()?;
+                     ensure!(
+-                        normals.is_empty() || normals.len() == triangles.len(),
+-                        "unsupported normal cardinality"
++                        matches!(
++                            (topology_class, f["m_normalsFlag"].as_u64()),
++                            ("FacetedTopology0", Some(0))
++                                | ("FacetedTopology8" | "FacetedTopology9", Some(2))
++                        ),
++                        "unsupported normal binding"
+                     );
+-                }
+-                let facet_normals = !normals.is_empty();
+-
+-                let mut expanded_vertices = Vec::new();
+-                let mut expanded_normals = Vec::new();
+-                let mut expanded_triangles = Vec::new();
+-                for (i, t) in triangles.iter().enumerate() {
+-                    let base = expanded_vertices.len() as u32;
+-                    let normal = if facet_normals {
+-                        normals[i]
++                    let triangles = f["m_facetsArr"]
++                        .as_array()
++                        .context("mesh facets")?
++                        .iter()
++                        .map(|v| -> Result<[u32; 3]> {
++                            let a = v.as_array().context("facet array")?;
++                            ensure!(a.len() == 3, "nontriangle facet");
++                            let mut t = [0; 3];
++                            for i in 0..3 {
++                                t[i] = u32::try_from(a[i].as_u64().context("facet index")?)?;
++                                ensure!((t[i] as usize) < vertices.len(), "facet index bounds")
++                            }
++                            Ok(t)
++                        })
++                        .collect::<Result<Vec<_>>>()?;
++                    if topology_class != "FacetedTopology0" {
++                        ensure!(
++                            normals_follow_winding(&vertices, &triangles, &normals),
++                            "stored normals do not follow the winding"
++                        );
+                     } else {
+-                        let a = vertices[t[0] as usize];
+-                        let b = vertices[t[1] as usize];
+-                        let c = vertices[t[2] as usize];
+-                        let u: [f64; 3] = std::array::from_fn(|k| b[k] - a[k]);
+-                        let v: [f64; 3] = std::array::from_fn(|k| c[k] - a[k]);
+-                        [
+-                            u[1] * v[2] - u[2] * v[1],
+-                            u[2] * v[0] - u[0] * v[2],
+-                            u[0] * v[1] - u[1] * v[0],
+-                        ]
+-                    };
+-                    for idx in t {
+-                        expanded_vertices.push(vertices[*idx as usize]);
+-                        expanded_normals.push(normal);
++                        ensure!(
++                            normals.is_empty() || normals.len() == triangles.len(),
++                            "unsupported normal cardinality"
++                        );
++                    }
++                    let facet_normals = !normals.is_empty();
++
++                    let mut expanded_vertices = Vec::new();
++                    let mut expanded_normals = Vec::new();
++                    let mut expanded_triangles = Vec::new();
++                    for (i, t) in triangles.iter().enumerate() {
++                        let base = expanded_vertices.len() as u32;
++                        let normal = if facet_normals {
++                            normals[i]
++                        } else {
++                            let a = vertices[t[0] as usize];
++                            let b = vertices[t[1] as usize];
++                            let c = vertices[t[2] as usize];
++                            let u: [f64; 3] = std::array::from_fn(|k| b[k] - a[k]);
++                            let v: [f64; 3] = std::array::from_fn(|k| c[k] - a[k]);
++                            [
++                                u[1] * v[2] - u[2] * v[1],
++                                u[2] * v[0] - u[0] * v[2],
++                                u[0] * v[1] - u[1] * v[0],
++                            ]
++                        };
++                        for idx in t {
++                            expanded_vertices.push(vertices[*idx as usize]);
++                            expanded_normals.push(normal);
++                        }
++                        expanded_triangles.push([base, base + 1, base + 2]);
+                     }
+-                    expanded_triangles.push([base, base + 1, base + 2]);
++                    let (vertices, normals, triangles) =
++                        (expanded_vertices, expanded_normals, expanded_triangles);
++                    decoded.push(Primitive {
++                        source_owner_id: selected.source_owner_id,
++                        object_index: oi,
++                        face_tag: obj.fields["m_GInfo"]["m_tag"].as_i64().unwrap_or(-1),
++                        render_style_id: crate::native_metadata::identifier(
++                            &obj.fields["m_interiorGStyleID"],
++                        )
++                        .context("polymesh style")?,
++                        material_id: Some(
++                            crate::native_metadata::identifier(&obj.fields["m_materialID"])
++                                .context("polymesh material")?,
++                        )
++                        .filter(|v| *v >= 0),
++                        vertices,
++                        normals,
++                        triangles,
++                        hidden: selected.hidden,
++                        filtered: selected.filtered,
++                    })
++                }
++                Ok(())
++            })();
++            match result {
++                Ok(()) => {
++                    if let Some(refine) = REFINE.get() {
++                        refine(&mut decoded);
++                    }
++                    read.primitives = decoded;
++                    read.hermite_perimeter = hermite_perimeter;
+                 }
+-                let (vertices, normals, triangles) =
+-                    (expanded_vertices, expanded_normals, expanded_triangles);
+-                decoded.push(Primitive {
+-                    source_owner_id: selected.source_owner_id,
+-                    object_index: oi,
+-                    face_tag: obj.fields["m_GInfo"]["m_tag"].as_i64().unwrap_or(-1),
+-                    render_style_id: crate::native_metadata::identifier(
+-                        &obj.fields["m_interiorGStyleID"],
+-                    )
+-                    .context("polymesh style")?,
+-                    material_id: Some(
+-                        crate::native_metadata::identifier(&obj.fields["m_materialID"])
+-                            .context("polymesh material")?,
+-                    )
+-                    .filter(|v| *v >= 0),
+-                    vertices,
+-                    normals,
+-                    triangles,
+-                    hidden: selected.hidden,
+-                    filtered: selected.filtered,
+-                })
++                Err(e) => read.failure = Some(format!("object {oi}: {e:#}")),
+             }
+-            for mesh in &mut decoded {
+-                transform(mesh, selected.world_transform)?
++            let read = std::rc::Rc::new(read);
++            if let Some(id) = selected.source_owner_id {
++                let triangles = read
++                    .primitives
++                    .iter()
++                    .map(|p| p.triangles.len())
++                    .sum::<usize>();
++                KEPT.with(|kept| {
++                    if let Some(kept) = kept.borrow_mut().as_mut() {
++                        if kept.triangles + triangles > KEPT_TRIANGLES {
++                            *kept = Kept::default();
++                        }
++                        kept.triangles += triangles;
++                        kept.parts.insert((id, oi), read.clone());
++                    }
++                });
+             }
+-            Ok(())
+-        })();
+-        match result {
+-            Ok(()) => {
+-                if let Some(repaired) = hermite_perimeter {
++            read
++        });
++        out.tried_faces += read.tried_faces;
++        out.refused_faces += read.refused_faces;
++        out.empty_trim_faces += read.empty_trim_faces;
++        out.unbounded_faces += read.unbounded_faces;
++        out.has_collapsed_ruled_profile |= read.has_collapsed_ruled_profile;
++        out.diagnostics.extend(read.diagnostics.iter().cloned());
++        let mut placed = std::rc::Rc::try_unwrap(read).unwrap_or_else(|read| Read {
++            primitives: read.primitives.clone(),
++            failure: read.failure.clone(),
++            hermite_perimeter: read.hermite_perimeter,
++            ..Read::default()
++        });
++        let moved = placed.primitives.iter_mut().try_for_each(|mesh| {
++            (mesh.hidden, mesh.filtered) = (selected.hidden, selected.filtered);
++            transform(mesh, selected.world_transform)
++        });
++        match (placed.failure, moved) {
++            (None, Ok(())) => {
++                if let Some(repaired) = placed.hermite_perimeter {
+                     *hermite_perimeters
+                         .entry(selected.source_owner_id)
+                         .or_default() |= repaired;
+                 }
+-                out.primitives.extend(decoded);
++                out.primitives.extend(placed.primitives);
+             }
+-            Err(e) => out.diagnostics.push(format!("object {oi}: {e:#}")),
++            (Some(failure), _) => out.diagnostics.push(failure),
++            (None, Err(e)) => out.diagnostics.push(format!("object {oi}: {e:#}")),
+         }
+     }
+     if hermite_perimeters.values().any(|repaired| !repaired) {
+--- a/src/research/native_saved_scene.rs
++++ b/src/research/native_saved_scene.rs
+@@ -294,20 +294,24 @@
+         element
+     };
+     if workers() == 1 {
+-        return ids.iter().map(|&id| build(id)).collect::<Result<Vec<_>>>();
++        return native_saved_mesh::reading_symbols_once(|| {
++            ids.iter().map(|&id| build(id)).collect::<Result<Vec<_>>>()
++        });
+     }
+     let next = std::sync::atomic::AtomicUsize::new(0);
+     let mut built: Vec<(usize, Result<SavedElement>)> = std::thread::scope(|scope| {
+         let handles: Vec<_> = (0..workers())
+             .map(|_| {
+                 scope.spawn(|| {
+-                    let mut out = Vec::new();
+-                    loop {
+-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+-                        let Some(&id) = ids.get(i) else { break };
+-                        out.push((i, build(id)));
+-                    }
+-                    out
++                    native_saved_mesh::reading_symbols_once(|| {
++                        let mut out = Vec::new();
++                        loop {
++                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++                            let Some(&id) = ids.get(i) else { break };
++                            out.push((i, build(id)));
++                        }
++                        out
++                    })
+                 })
+             })
+             .collect();
+--- a/src/research/partition_level_records.rs
++++ b/src/research/partition_level_records.rs
+@@ -1313,9 +1313,14 @@
+     if !supports_revit_version(revit_version) {
+         return Ok(Vec::new());
+     }
++    if let Some((_, levels)) = rf.levels_memo.as_ref().filter(|m| m.0 == revit_version) {
++        return Ok(levels.clone());
++    }
+     let declared: BTreeSet<u32> = match crate::elem_table::parse_records(rf) {
+         Ok(records) => crate::elem_table::declared_ids(&records),
+         Err(_) => return Ok(Vec::new()),
+     };
+-    scan_partition_levels(rf, revit_version, &declared)
++    let levels = scan_partition_levels(rf, revit_version, &declared)?;
++    rf.levels_memo = Some((revit_version, levels.clone()));
++    Ok(levels)
+ }
+--- a/src/research/partition_materials.rs
++++ b/src/research/partition_materials.rs
+@@ -727,6 +727,21 @@
+     revit_version: u32,
+     declared: &BTreeSet<u32>,
+ ) -> (BTreeSet<u32>, BTreeMap<u32, String>) {
++    if let Some((version, ids, found)) = &rf.materials_32 {
++        if *version == revit_version && ids == declared {
++            return found.clone();
++        }
++    }
++    let found = read_materials_32(rf, revit_version, declared);
++    rf.materials_32 = Some((revit_version, declared.clone(), found.clone()));
++    found
++}
++
++fn read_materials_32(
++    rf: &mut RevitFile,
++    revit_version: u32,
++    declared: &BTreeSet<u32>,
++) -> (BTreeSet<u32>, BTreeMap<u32, String>) {
+     let Some(tags) = crate::partition_element_records_2023::schema_tags(revit_version) else {
+         return (BTreeSet::new(), BTreeMap::new());
+     };

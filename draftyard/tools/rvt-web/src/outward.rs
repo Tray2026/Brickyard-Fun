@@ -3,8 +3,8 @@
 //! which way is out. Volumes, and the solid fill where a view cuts through
 //! something, need one face each, looking outward.
 
-use crate::mesh::{V3, cross, dot, sub, unit};
-use std::collections::{HashMap, VecDeque};
+use crate::mesh::{Map, V3, cross, dot, sub, unit};
+use std::collections::VecDeque;
 use std::f64::consts::TAU;
 
 type Face = [u32; 3];
@@ -43,6 +43,11 @@ pub fn outward(v: &[V3], tris: &mut Vec<(usize, Face)>) -> bool {
             shell.iter().for_each(|&k| tris[k].1.swap(1, 2));
         }
     }
+    closes(v, tris)
+}
+
+/// Whether next to no edge has nothing on its other side.
+pub fn closes(v: &[V3], tris: &[(usize, Face)]) -> bool {
     gaps(v, tris.iter().map(|(_, t)| t)) < 0.01
 }
 
@@ -63,7 +68,7 @@ fn halve(tris: &mut Vec<(usize, Face)>) -> bool {
         first: Option<bool>,
         second: bool,
     }
-    let mut places: HashMap<Face, Place> = HashMap::with_capacity(tris.len());
+    let mut places: Map<Face, Place> = Map::with_capacity_and_hasher(tris.len(), Default::default());
     for &(piece, t) in tris.iter() {
         let (key, even) = twin(t);
         let place = places.entry(key).or_insert(Place {
@@ -106,7 +111,7 @@ fn halve(tris: &mut Vec<(usize, Face)>) -> bool {
 /// opposite ways along it. That is spread from the first face of each shell to
 /// the rest, across plain edges before crowded ones.
 fn joined(v: &[V3], tris: &mut [(usize, Face)]) -> Vec<Vec<usize>> {
-    let mut edges: HashMap<(u32, u32), Vec<usize>> = HashMap::with_capacity(tris.len() * 3 / 2);
+    let mut edges: Map<(u32, u32), Vec<usize>> = Map::with_capacity_and_hasher(tris.len() * 3 / 2, Default::default());
     for (k, (_, t)) in tris.iter().enumerate() {
         for (i, j) in sides(*t) {
             edges.entry((i.min(j), i.max(j))).or_default().push(k);
@@ -216,8 +221,8 @@ fn around(v: &[V3], tris: &[(usize, Face)], (i, j): (u32, u32), list: &mut Vec<u
 }
 
 /// The edges no other face runs back along, and how many times each is left.
-fn loose<'a>(tris: impl Iterator<Item = &'a Face>) -> HashMap<(u32, u32), i32> {
-    let mut turns = HashMap::new();
+fn loose<'a>(tris: impl Iterator<Item = &'a Face>) -> Map<(u32, u32), i32> {
+    let mut turns = Map::default();
     for t in tris {
         for (i, j) in sides(*t) {
             *turns.entry((i.min(j), i.max(j))).or_default() += if i < j { 1 } else { -1 };
@@ -254,7 +259,7 @@ fn gaps<'a>(v: &[V3], tris: impl Iterator<Item = &'a Face>) -> f64 {
     // bins, half a bin apart, so that rounding can't hide a match in both.
     for shift in [0.0, 0.5] {
         type Piece = (f64, f64, i32);
-        let mut lines: HashMap<[i64; 6], (V3, V3, Vec<Piece>)> = HashMap::new();
+        let mut lines: Map<[i64; 6], (V3, V3, Vec<Piece>)> = Map::default();
         for (a, b, n) in left.drain(..) {
             let (Some(mut d), mut n) = (unit(sub(b, a)), n) else {
                 continue;
@@ -320,8 +325,8 @@ fn holds(v: &[V3], tris: &[Face]) -> f64 {
     }
     let turns = loose(tris.iter());
     // Which edges go round the same hole.
-    let mut up: HashMap<u32, u32> = HashMap::new();
-    fn top(up: &mut HashMap<u32, u32>, i: u32) -> u32 {
+    let mut up: Map<u32, u32> = Map::default();
+    fn top(up: &mut Map<u32, u32>, i: u32) -> u32 {
         let mut at = i;
         while let Some(&n) = up.get(&at).filter(|&&n| n != at) {
             at = n;
@@ -334,7 +339,7 @@ fn holds(v: &[V3], tris: &[Face]) -> f64 {
         up.insert(a, b);
         up.entry(b).or_insert(b);
     }
-    let mut middles: HashMap<u32, (V3, f64)> = HashMap::new();
+    let mut middles: Map<u32, (V3, f64)> = Map::default();
     for &(i, j) in turns.keys() {
         let (a, b) = (v[i as usize], v[j as usize]);
         let d = sub(b, a);
