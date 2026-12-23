@@ -43,7 +43,7 @@ const FILES = {
   'js/io/offline.js': '2711eb5113',
   'js/io/rvt-map.js': '7c6851bef4',
   'js/io/rvt-worker.js': '2bfa77b339',
-  'js/io/rvt.js': 'd19447ecee',
+  'js/io/rvt.js': '4bfc51bfb1',
   'js/io/store.js': '5fb90b6db6',
   'js/io/zip.js': '5ede4020ff',
   'js/joins.js': '0ca646ebf5',
@@ -67,7 +67,7 @@ const FILES = {
   'js/ui/frame.js': '99f1a00a95',
   'js/ui/home.js': '653e4dc9d7',
   'js/ui/icons.js': '7b0eeef134',
-  'js/ui/panels.js': '43acfb80f8',
+  'js/ui/panels.js': 'ecbad8f86b',
   'js/ui/pop.js': '9bc3f71b04',
   'js/ui/props.js': 'aed19a2b53',
   'js/ui/table.js': 'e7ada71ebd',
@@ -76,7 +76,7 @@ const FILES = {
   'js/units.js': '4b83260aaf',
   'manifest.webmanifest': '632e3fd385',
   'rvt/rvt.js': '8949a8ed2f',
-  'rvt/rvt_bg.wasm': '471cefc6a5',
+  'rvt/rvt_bg.wasm': 'fde87d7e19',
 };
 // Not fetched until it is wanted, or the page has nothing better to do.
 const LATER = new Set(['rvt/rvt_bg.wasm']);

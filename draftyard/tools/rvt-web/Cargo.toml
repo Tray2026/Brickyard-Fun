@@ -16,9 +16,13 @@ serde_json = "1"
 wasm-bindgen = "=0.2.118"
 js-sys = "=0.3.95"
 
-# The crate as published, but for rvt.patch: large files are read a piece
-# at a time and unpacked in place, which more than halves the memory they take,
-# and what several steps ask for is worked out once. vendor.sh puts it there.
+# The crate as published, but for rvt.patch, which vendor.sh puts on top:
+# - large files are read a piece at a time and unpacked in place, which more than
+#   halves the memory they take, and what several steps ask for is worked out once;
+# - the shapes Revit saved for its own views are read from 2015 on, and thinned
+#   once for each family (src/thin.rs);
+# - a surface the crate refuses, as its outline is open by a hair or a neighbour
+#   can't be read, is filled from the points stored along its edges.
 [patch.crates-io]
 rvt = { path = "vendor/rvt" }
 

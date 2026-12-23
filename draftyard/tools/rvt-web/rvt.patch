@@ -143,7 +143,7 @@
  ) -> Option<Vec<super::PartRun>> {
      let runs: Vec<super::PartRun> = primitives
          .iter()
-@@ -371,30 +377,125 @@
+@@ -371,30 +377,129 @@
          })
          .filter(|run| run.triangles > 0)
          .collect();
@@ -262,9 +262,13 @@
 +        vertices_feet,
 +        triangles,
 +    });
++    let source = match partial_refusal(meshes) {
++        Some(_) => SAVED_MESH_PARTIAL_BODY_SOURCE,
++        None => SAVED_MESH_BODY_SOURCE,
++    };
 +    for property in &mut set.properties {
 +        if property.name == "BodySource" {
-+            property.value = PropertyValue::Text(SAVED_MESH_PARTIAL_BODY_SOURCE.into());
++            property.value = PropertyValue::Text(source.into());
 +        }
      }
 -    Some(
@@ -289,7 +293,7 @@
  /// Which bounding-box bodies [`attach_scoped_with_control`] replaces.
  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
  #[non_exhaustive]
-@@ -727,8 +828,11 @@
+@@ -727,8 +832,11 @@
          max_graph_values: limits.max_graph_values.get(),
          max_graph_objects: 1_000_000,
          value_source: Some("saved_graphics"),
@@ -301,7 +305,7 @@
      // RE-387: the volume of each body drawn from a mesh of flat faces.
      let mut volumes: Vec<(usize, f64)> = Vec::new();
      // RE-418, RE-404: each curtain mullion's mesh read as a prism along its own axis.
-@@ -764,7 +868,6 @@
+@@ -764,7 +872,6 @@
      // #2112: each saved part's render style is a material's ElementId; its
      // transparency is that material's, as the model read it by name.
      let style_materials = part_style_materials(rf, model);
@@ -309,7 +313,7 @@
      let mut part_runs: Vec<(usize, Vec<super::PartRun>)> = Vec::new();
      // Each element is taken as it is meshed and its decoded graphs freed with
      // its batch of shared symbols, rather than all held until the last one is
-@@ -791,8 +894,24 @@
+@@ -791,8 +898,24 @@
                  let reason = partial_refusal(&element.meshes)
                      .unwrap_or_else(|| COLLAPSED_RULED_CATEGORY_REFUSAL.into());
                  if let Some(indices) = by_id.get(&element.identity.element_id) {
@@ -336,7 +340,7 @@
                  }
                  if let Some(&index) = hosts.get(&element.identity.element_id) {
                      report.embed_partial += 1;
-@@ -931,8 +1050,16 @@
+@@ -931,8 +1054,16 @@
                  return Ok(());
              }
              if let Some(partial) = partial {
@@ -355,7 +359,7 @@
                  return Ok(());
              }
              let IfcEntity::BuildingElement {
-@@ -951,14 +1078,7 @@
+@@ -951,14 +1082,7 @@
                  refusals.push((*index, SAVED_MESH_NO_TRIANGLES.to_string()));
                  return Ok(());
              }
@@ -593,9 +597,861 @@
  /// The `m_forbiddenTarget.m_targets` of the only restricted instance measured
  /// (RE-397).
  const DRAWN_HIDDEN_INSTANCE_TARGETS: u64 = 53246;
+--- a/src/research/native_parametric_mesh.rs
++++ b/src/research/native_parametric_mesh.rs
+@@ -1235,12 +1235,6 @@
+     use crate::native_saved_mesh::pointer;
+     let f = g.objects.get(fi).context("face index")?;
+     ensure!(f.class_name == "Face", "not Face");
+-    ensure!(
+-        f.fields["m_faceRegions"]
+-            .as_array()
+-            .is_some_and(|items| items.is_empty()),
+-        "face regions need subdivision"
+-    );
+     let si = pointer(g, fi, &f.fields["m_pSurf"])?.context("face surface")?;
+     let surface = ParametricSurface::read(g, si)?;
+     let env = surface.bounds();
+--- a/src/research/native_parametric_surface.rs
++++ b/src/research/native_parametric_surface.rs
+@@ -249,8 +249,11 @@
+                     "spline nodes are not in rising order"
+                 );
+                 let range = range(&o.fields["m_endParams"], "spline range")?;
++                // The first and last pieces go on a little past their nodes.
++                let ends = [nodes[0].t, nodes[nodes.len() - 1].t];
++                let past = 0.02 * (ends[1] - ends[0]);
+                 ensure!(
+-                    range[0] >= nodes[0].t - 1e-9 && range[1] <= nodes[nodes.len() - 1].t + 1e-9,
++                    range[0] >= ends[0] - past && range[1] <= ends[1] + past,
+                     "spline range outside its nodes"
+                 );
+                 Ok(Self::Hermite { nodes, range })
+@@ -465,16 +468,10 @@
+                 };
+                 let profile1 = profile("m_pProfileCurve1", "m_Point1")?;
+                 let profile2 = profile("m_pProfileCurve2", "m_Point2")?;
+-                if matches!(profile1, Curve::Point(_)) || matches!(profile2, Curve::Point(_)) {
+-                    ensure!(
+-                        matches!(
+-                            (&profile1, &profile2),
+-                            (Curve::Point(_), Curve::Arc { .. })
+-                                | (Curve::Arc { .. }, Curve::Point(_))
+-                        ) && envelope == [[0., 0.], [1., 1.]],
+-                        "unqualified collapsed ruled profiles"
+-                    );
+-                }
++                ensure!(
++                    !matches!((&profile1, &profile2), (Curve::Point(_), Curve::Point(_))),
++                    "unqualified collapsed ruled profiles"
++                );
+                 Ok(Self::RuledSurf {
+                     envelope,
+                     orient: s.fields["m_orientFlag"]
+--- a/src/research/native_saved_mesh/drawn.rs
++++ b/src/research/native_saved_mesh/drawn.rs
+@@ -0,0 +1,689 @@
++//! What a face is drawn as, for a program that shows the shapes.
++//!
++//! The exact reader ([`face_indexed`]) refuses a face whose outline is open by a
++//! hundredth of a millimetre, or beside one it cannot read: right for quantities,
++//! but on the screen it leaves a hole. Such a face is filled here from the points
++//! Revit stored along its edges.
++
++use super::*;
++use crate::native_parametric_surface::ParametricSurface;
++use crate::vector_math::{cross as cross3, dot, sub};
++
++type Uv = [f64; 2];
++type Xyz = [f64; 3];
++
++/// How far apart, in feet, two ends of an outline may lie that are drawn as one.
++const TOUCHING: f64 = 0.01;
++/// How far, in feet, a curved face may leave the triangles it is drawn with.
++const BOW: f64 = 0.002;
++/// Points this near each other, in feet, are as good as one.
++const HAIR: f64 = 0.001;
++/// The most points a face is given.
++const MOST: usize = 20_000;
++
++/// What a face is drawn as. Revit splits a face into regions to paint them or to
++/// give each a material: where those make up all of it, it is drawn as them. Where
++/// they do not, it is drawn whole, as its own outline is the one that meets the
++/// faces around it.
++pub(super) fn faces_drawn(
++    g: &ObjectGraph,
++    index: &PointerIndex<'_>,
++    fi: usize,
++) -> Result<Option<Vec<FaceMesh>>> {
++    let read = |fi| match face_indexed(g, index, fi, Some(&mut None)) {
++        Err(refusal) => filled(g, index, fi).map(Some).map_err(|_| refusal),
++        exact => exact,
++    };
++    let whole = read(fi);
++    let regions = g.objects[fi].fields["m_faceRegions"]
++        .as_array()
++        .context("face regions")?;
++    if regions.is_empty() || matches!(whole, Ok(None)) {
++        return Ok(whole?.map(|mesh| vec![mesh]));
++    }
++    let parts: Option<Vec<FaceMesh>> = regions
++        .iter()
++        .map(|region| read(index.resolve(fi, region).ok()??).ok()?)
++        .collect();
++    let size = |mesh: &FaceMesh| -> f64 {
++        mesh.triangles
++            .iter()
++            .map(|t| {
++                let n = across(t.map(|i| mesh.vertices[i as usize]));
++                dot(n, n).sqrt() / 2.
++            })
++            .sum()
++    };
++    Ok(Some(match (whole, parts) {
++        (Ok(Some(whole)), Some(mut parts))
++            if (parts.iter().map(size).sum::<f64>() / size(&whole) - 1.).abs() < 1e-3 =>
++        {
++            let flat = |mesh: &FaceMesh| mesh.normals.iter().all(|n| *n == mesh.normal);
++            for part in &mut parts {
++                if dot(part.normal, whole.normal) < 0. && flat(part) && flat(&whole) {
++                    part.normal = whole.normal;
++                    part.normals.fill(whole.normal);
++                    part.triangles.iter_mut().for_each(|t| t.swap(1, 2));
++                }
++            }
++            parts
++        }
++        (Ok(Some(whole)), _) => vec![whole],
++        (Err(_), Some(parts)) => parts,
++        (Err(refusal), _) => return Err(refusal),
++        (Ok(None), _) => return Ok(None),
++    }))
++}
++
++fn across([a, b, c]: [Xyz; 3]) -> Xyz {
++    cross3(sub(b, a), sub(c, a))
++}
++
++/// The surface a face lies on.
++enum Sheet {
++    Plane([Xyz; 3]),
++    Cylinder { basis: [Xyz; 4], radius: f64 },
++    Curved(ParametricSurface),
++}
++
++impl Sheet {
++    fn read(g: &ObjectGraph, si: usize) -> Result<Self> {
++        let s = &g.objects[si];
++        let p = |name: &str| point::<3>(&s.fields[name]);
++        Ok(match s.class_name.as_str() {
++            "Plane" => Self::Plane([p("m_origin")?, p("m_xVec")?, p("m_yVec")?]),
++            "CylSurf" => Self::Cylinder {
++                basis: [p("m_center")?, p("m_xVec")?, p("m_yVec")?, p("m_zVec")?],
++                radius: s.fields["m_radius"].as_f64().context("cylinder radius")?,
++            },
++            _ => Self::Curved(ParametricSurface::read(g, si)?),
++        })
++    }
++
++    /// How far the first parameter goes in a whole turn, where the surface has one.
++    fn turn(&self) -> Option<f64> {
++        match self {
++            Self::Cylinder { .. }
++            | Self::Curved(
++                ParametricSurface::SurfRev { .. } | ParametricSurface::ConeSurf { .. },
++            ) => Some(std::f64::consts::TAU),
++            _ => None,
++        }
++    }
++
++    fn at(&self, [mut u, v]: Uv) -> Result<Xyz> {
++        let point = match self {
++            Self::Plane([o, x, y]) => std::array::from_fn(|k| o[k] + u * x[k] + v * y[k]),
++            Self::Cylinder {
++                basis: [o, x, y, z],
++                radius,
++            } => {
++                let (sin, cos) = u.sin_cos();
++                std::array::from_fn(|k| o[k] + radius * (cos * x[k] + sin * y[k]) + v * z[k])
++            }
++            Self::Curved(surface) => {
++                let [lo, hi] = surface.bounds();
++                if let Some(turn) = self.turn() {
++                    if u > hi[0] + 1e-6 {
++                        u -= ((u - hi[0]) / turn).ceil() * turn;
++                    } else if u < lo[0] - 1e-6 {
++                        u += ((lo[0] - u) / turn).ceil() * turn;
++                    }
++                }
++                surface.evaluate(u.clamp(lo[0], hi[0]), v.clamp(lo[1], hi[1]))?
++            }
++        };
++        ensure!(point.iter().all(|c| c.is_finite()), "point out of reach");
++        Ok(point)
++    }
++
++    /// Whether the surface leaves the straight line between two of its points.
++    fn bows(&self, a: Uv, b: Uv) -> Result<bool> {
++        if matches!(self, Self::Plane(_)) {
++            return Ok(false);
++        }
++        let (from, to) = (self.at(a)?, self.at(b)?);
++        for t in [0.5, 0.25, 0.75] {
++            let p = self.at(std::array::from_fn(|k| a[k] + t * (b[k] - a[k])))?;
++            if distance_to_chord(p, from, to) > BOW {
++                return Ok(true);
++            }
++        }
++        Ok(false)
++    }
++}
++
++/// One outline from the edges of a loop, each joined at whichever end lies nearer.
++fn outline(sheet: &Sheet, edges: &[Vec<Uv>]) -> Result<Vec<Uv>> {
++    let apart = |a: Uv, b: Uv| -> Result<f64> { Ok(point_distance(sheet.at(a)?, sheet.at(b)?)) };
++    let ends = |edge: &[Uv]| (edge[0], edge[edge.len() - 1]);
++    let mut best: Option<(f64, Vec<Uv>)> = None;
++    for turned in [false, true] {
++        let mut ring = edges[0].clone();
++        if turned {
++            ring.reverse();
++        }
++        let mut worst: f64 = 0.;
++        for edge in &edges[1..] {
++            let last = ends(&ring).1;
++            let (head, tail) = ends(edge);
++            let (near, far) = (apart(last, head)?, apart(last, tail)?);
++            // An edge that comes round to where it began has both ends there.
++            let back = if (near - far).abs() < 1e-9 {
++                (last[0] - tail[0]).hypot(last[1] - tail[1])
++                    < (last[0] - head[0]).hypot(last[1] - head[1])
++            } else {
++                far < near
++            };
++            worst = worst.max(near.min(far));
++            let from = ring.len();
++            if back {
++                ring.extend(edge.iter().rev());
++            } else {
++                ring.extend(edge);
++            }
++            if let Some(turn) = sheet.turn() {
++                let by = ((last[0] - ring[from][0]) / turn).round() * turn;
++                ring[from..].iter_mut().for_each(|p| p[0] += by);
++            }
++        }
++        let (first, last) = ends(&ring);
++        worst = worst.max(apart(first, last)?);
++        if best.as_ref().is_none_or(|(least, _)| worst < *least) {
++            best = Some((worst, ring));
++        }
++    }
++    let (worst, ring) = best.context("empty loop")?;
++    ensure!(worst < TOUCHING, "an outline is open");
++    Ok(ring)
++}
++
++/// Outlines that go once around a tube, made into ones that enclose what lies
++/// between them, or between one and the point where the surface closes.
++fn unrolled(sheet: &Sheet, rings: Vec<Vec<Uv>>) -> Result<Vec<Vec<Uv>>> {
++    let Some(turn) = sheet.turn() else {
++        return Ok(rings);
++    };
++    let round = |ring: &Vec<Uv>| ((ring[ring.len() - 1][0] - ring[0][0]) / turn).round();
++    let (mut around, mut rings): (Vec<_>, Vec<_>) =
++        rings.into_iter().partition(|ring| round(ring) != 0.);
++    match around.len() {
++        0 => {}
++        1 => {
++            let Sheet::Curved(surface) = sheet else {
++                bail!("a tube with one end");
++            };
++            let mut ring = around.remove(0);
++            let (first, last) = (ring[0], ring[ring.len() - 1]);
++            let mut poles = surface.bounds().into_iter().map(|b| b[1]).filter(|&v| {
++                let across = |by: f64| sheet.at([first[0] + by, v]);
++                matches!((across(0.), across(turn / 2.)), (Ok(a), Ok(b)) if point_distance(a, b) < 1e-6)
++            });
++            let pole = poles.next().context("a tube with one end")?;
++            ring.extend([[last[0], pole], [first[0], pole]]);
++            rings.push(ring);
++        }
++        2 => {
++            let mut other = around.remove(1);
++            let mut ring = around.remove(0);
++            if round(&other) == round(&ring) {
++                other.reverse();
++            }
++            // The second begins where the first ends, and goes back.
++            let last = ring[ring.len() - 1][0];
++            let whole = round(&other) * turn;
++            other.pop();
++            let off = |u: f64| (u - last) - ((u - last) / turn).round() * turn;
++            let start = (0..other.len())
++                .min_by(|&a, &b| off(other[a][0]).abs().total_cmp(&off(other[b][0]).abs()))
++                .context("empty loop")?;
++            let by = off(other[start][0]) + last - other[start][0];
++            let shifted = |p: &Uv, more: f64| [p[0] + by + more, p[1]];
++            ring.extend(other[start..].iter().map(|p| shifted(p, 0.)));
++            ring.extend(other[..=start].iter().map(|p| shifted(p, whole)));
++            rings.push(ring);
++        }
++        _ => bail!("a tube with several ends"),
++    }
++    Ok(rings)
++}
++
++/// A face drawn from the points stored along its edges.
++fn filled(g: &ObjectGraph, index: &PointerIndex<'_>, fi: usize) -> Result<FaceMesh> {
++    let f = &g.objects[fi];
++    let si = index
++        .resolve(fi, &f.fields["m_pSurf"])?
++        .context("face surface")?;
++    let sheet = Sheet::read(g, si)?;
++    let orient = g.objects[si].fields["m_orientFlag"]
++        .as_bool()
++        .context("surface orientation")?
++        ^ (f.fields["m_faceFlags_v9"].as_u64().context("face flags")? & 2 != 0);
++    let mut rings = Vec::new();
++    let mut seen = BTreeSet::new();
++    let mut next = index.resolve(fi, &f.fields["m_pFirstLoop"])?;
++    while let Some(li) = next {
++        ensure!(seen.insert(li), "loop-list cycle");
++        let edges = ring_segments_recorded(g, index, fi, li, EdgeSide::Stored, MOST, None)?;
++        ensure!(
++            edges.iter().flatten().flatten().all(|c| c.is_finite()),
++            "point out of reach"
++        );
++        rings.push(outline(&sheet, &edges)?);
++        next = index.resolve(li, &g.objects[li].fields["m_nextLoop"])?;
++    }
++    let rings: Vec<Vec<Uv>> = unrolled(&sheet, rings)?
++        .iter()
++        .map(|ring| along(&sheet, ring))
++        .collect::<Result<_>>()?;
++    let level = matches!(sheet, Sheet::Plane(_));
++    let (points, mut triangles) = match flat(&rings).filter(|_| level) {
++        Some(filled) => filled,
++        None => strips(&sheet, &rings)?,
++    };
++    if !orient {
++        triangles.iter_mut().for_each(|t| t.swap(1, 2));
++    }
++    let vertices = points
++        .iter()
++        .map(|&p| sheet.at(p))
++        .collect::<Result<Vec<_>>>()?;
++    let mut normals = vec![[0.; 3]; vertices.len()];
++    for t in &triangles {
++        let n = across(t.map(|i| vertices[i as usize]));
++        for &i in t {
++            (0..3).for_each(|k| normals[i as usize][k] += n[k]);
++        }
++    }
++    let all: Xyz = std::array::from_fn(|k| normals.iter().map(|n| n[k]).sum());
++    let unit = |n: Xyz| {
++        let length = dot(n, n).sqrt();
++        (length > 1e-12).then(|| n.map(|c| c / length))
++    };
++    let normal = unit(all)
++        .or_else(|| normals.iter().find_map(|&n| unit(n)))
++        .context("a face without a size")?;
++    normals.iter_mut().for_each(|n| {
++        *n = if level {
++            normal
++        } else {
++            unit(*n).unwrap_or(normal)
++        }
++    });
++    Ok(FaceMesh {
++        face_index: fi,
++        face_tag: f.fields["m_GInfo"]["m_tag"].as_i64().unwrap_or(-1),
++        render_style_id: crate::native_metadata::identifier(&f.fields["m_renderStyleId"])
++            .context("render style id")?,
++        vertices,
++        triangles,
++        normal,
++        normals,
++        analytic_surface: None,
++        trim_uv: Vec::new(),
++    })
++}
++
++/// An outline with as many points as its curves need, each once.
++fn along(sheet: &Sheet, ring: &[Uv]) -> Result<Vec<Uv>> {
++    let size: Uv = std::array::from_fn(|k| {
++        let all = || ring.iter().map(|p| p[k]);
++        (all().fold(f64::MIN, f64::max) - all().fold(f64::MAX, f64::min)).max(1e-9)
++    });
++    let same = |a: Uv, b: Uv| (0..2).all(|k| (a[k] - b[k]).abs() < 1e-6 * size[k]);
++    let mut out: Vec<Uv> = Vec::new();
++    for (i, &a) in ring.iter().enumerate() {
++        let b = ring[(i + 1) % ring.len()];
++        if same(a, b) {
++            continue;
++        }
++        let mut pieces = 1;
++        let part = |n: usize, of: usize| -> Uv {
++            std::array::from_fn(|k| a[k] + (b[k] - a[k]) * n as f64 / of as f64)
++        };
++        while pieces < 64 {
++            let mut bows = false;
++            for n in 0..pieces {
++                bows |= sheet.bows(part(n, pieces), part(n + 1, pieces))?;
++            }
++            if !bows {
++                break;
++            }
++            pieces *= 2;
++        }
++        out.extend((0..pieces).map(|n| part(n, pieces)));
++        ensure!(out.len() <= MOST, "too many points");
++    }
++    ensure!(out.len() >= 3 && area(&out) != 0., "degenerate boundary");
++    Ok(out)
++}
++
++type Filled = (Vec<Uv>, Vec<[u32; 3]>);
++
++/// The room outlines enclose on a plane, in as few triangles as it takes. None
++/// where they cross.
++fn flat(rings: &[Vec<Uv>]) -> Option<Filled> {
++    let mut points = Vec::new();
++    let mut triangles = Vec::new();
++    let depth = |i: usize| {
++        let around = |&j: &usize| j != i && inside(rings[i][0], &rings[j]);
++        (0..rings.len()).filter(around).count()
++    };
++    let depths: Vec<usize> = (0..rings.len()).map(depth).collect();
++    for (i, outer) in rings
++        .iter()
++        .enumerate()
++        .filter(|(i, _)| depths[*i] % 2 == 0)
++    {
++        let mut own = outer.clone();
++        let mut holes = Vec::new();
++        let mut room = area(outer).abs();
++        for (j, hole) in rings.iter().enumerate() {
++            if depths[j] == depths[i] + 1 && inside(hole[0], outer) {
++                holes.push(own.len() as u32);
++                own.extend(hole);
++                room -= area(hole).abs();
++            }
++        }
++        let mut corners = Vec::<u32>::new();
++        earcut::Earcut::new().earcut(own.iter().copied(), &holes, &mut corners);
++        let base = points.len() as u32;
++        let mut covered = 0.;
++        for t in corners.chunks_exact(3) {
++            let twice = cross(own[t[0] as usize], own[t[1] as usize], own[t[2] as usize]);
++            covered += twice.abs() / 2.;
++            if twice != 0. {
++                let [a, b, c] = [t[0] + base, t[1] + base, t[2] + base];
++                triangles.push(if twice > 0. { [a, b, c] } else { [a, c, b] });
++            }
++        }
++        if (covered - room).abs() > 1e-3 * room {
++            return None;
++        }
++        points.extend(own);
++    }
++    (!triangles.is_empty()).then_some((points, triangles))
++}
++
++/// The room outlines enclose on a surface, in strips that end wherever an outline
++/// has a point, and as narrow as the surface bends. Two strips have the points on
++/// the line between them in common, so no gap opens there.
++fn strips(sheet: &Sheet, rings: &[Vec<Uv>]) -> Result<Filled> {
++    const PIECES: usize = 64;
++    let span = |k: usize| {
++        let all = || rings.iter().flatten().map(|p| p[k]);
++        [
++            all().fold(f64::MAX, f64::min),
++            all().fold(f64::MIN, f64::max),
++        ]
++    };
++    let [across, up] = [span(0), span(1)];
++    let between = |[lo, hi]: [f64; 2], n: usize, of: usize| lo + (hi - lo) * n as f64 / of as f64;
++    // How far apart two lines must be for the strip between them to be seen.
++    let hair = {
++        let share = |at: &dyn Fn(usize) -> Uv| -> Result<f64> {
++            let points = (0..=16)
++                .map(|n| sheet.at(at(n)))
++                .collect::<Result<Vec<_>>>()?;
++            let length: f64 = points.windows(2).map(|w| point_distance(w[0], w[1])).sum();
++            Ok((HAIR / length.max(HAIR)).min(1e-3))
++        };
++        let middle = [between(across, 1, 2), between(up, 1, 2)];
++        [
++            share(&|n| [between(across, n, 16), middle[1]])? * (across[1] - across[0]),
++            share(&|n| [middle[0], between(up, n, 16)])? * (up[1] - up[0]),
++        ]
++    };
++    // Into how many equal pieces a stretch must go for the surface to keep to
++    // them, where `at` gives a point of it on each of five lines.
++    let pieces = |stretch: [f64; 2], at: &dyn Fn(f64, usize) -> Uv| -> Result<usize> {
++        let mut count = 1;
++        while count < PIECES {
++            let mut bows = false;
++            for n in 0..count {
++                let ends = [n, n + 1].map(|n| between(stretch, n, count));
++                for line in 0..5 {
++                    bows |= sheet.bows(at(ends[0], line), at(ends[1], line))?;
++                }
++            }
++            if !bows {
++                break;
++            }
++            count *= 2;
++        }
++        Ok(count)
++    };
++
++    let mut own: Vec<f64> = rings.iter().flatten().map(|p| p[0]).collect();
++    own.sort_by(f64::total_cmp);
++    own.dedup_by(|a, b| *a - *b <= hair[0]);
++    let mut lines: Vec<f64> = Vec::new();
++    for pair in own.windows(2) {
++        let stretch = [pair[0], pair[1]];
++        let count = pieces(stretch, &|u, line| [u, between(up, line, 4)])?;
++        lines.extend((0..count).map(|n| between(stretch, n, count)));
++    }
++    lines.extend(own.last());
++    let steps = pieces(up, &|v, line| [between(across, line, 4), v])?;
++    let levels: Vec<f64> = (1..steps).map(|n| between(up, n, steps)).collect();
++    ensure!(lines.len() * steps <= MOST, "too many points");
++
++    // What lies in each strip, from one side of an outline up to the next: how
++    // high each begins and ends on the line before, and on the line after.
++    let mut cells: Vec<(usize, [[f64; 2]; 2])> = Vec::new();
++    for (k, pair) in lines.windows(2).enumerate() {
++        let mut met: Vec<[f64; 2]> = Vec::new();
++        for ring in rings {
++            for (i, &p) in ring.iter().enumerate() {
++                let q = ring[(i + 1) % ring.len()];
++                let (a, b) = if p[0] <= q[0] { (p, q) } else { (q, p) };
++                if a[0] <= pair[0] + hair[0] && b[0] >= pair[1] - hair[0] {
++                    met.push([pair[0], pair[1]].map(|u| {
++                        a[1] + (b[1] - a[1]) * ((u - a[0]) / (b[0] - a[0])).clamp(0., 1.)
++                    }));
++                }
++            }
++        }
++        met.sort_by(|a, b| (a[0] + a[1]).total_cmp(&(b[0] + b[1])));
++        for sides in met.chunks_exact(2) {
++            let height = |k: usize| {
++                let (a, b) = (sides[0][k], sides[1][k]);
++                [a.min(b), a.max(b)]
++            };
++            cells.push((k, [height(0), height(1)]));
++        }
++        ensure!(cells.len() <= MOST, "too many points");
++    }
++    let mut stops: Vec<Vec<f64>> = vec![Vec::new(); lines.len()];
++    for (k, heights) in &cells {
++        for (side, &[lo, hi]) in heights.iter().enumerate() {
++            let within = |v: &&f64| **v > lo + hair[1] && **v < hi - hair[1];
++            stops[k + side].extend([lo, hi]);
++            stops[k + side].extend(levels.iter().filter(within));
++        }
++    }
++    let mut points = Vec::new();
++    let mut first = Vec::new();
++    for (&u, stops) in lines.iter().zip(&mut stops) {
++        stops.sort_by(f64::total_cmp);
++        stops.dedup_by(|a, b| *a - *b <= hair[1]);
++        first.push(points.len());
++        points.extend(stops.iter().map(|&v| [u, v]));
++        ensure!(points.len() <= MOST, "too many points");
++    }
++    let mut triangles = Vec::new();
++    for (k, heights) in &cells {
++        // The points on both sides of the cell, and how far up it each lies.
++        let [left, right] = [0, 1].map(|side| -> Vec<(u32, f64)> {
++            let [lo, hi] = heights[side];
++            let stops = &stops[k + side];
++            let from = stops.partition_point(|&v| v < lo - hair[1]);
++            let to = stops.partition_point(|&v| v <= hi + hair[1]);
++            let share = |i: usize| (stops[i] - lo) / (hi - lo).max(hair[1]);
++            (from..to)
++                .map(|i| ((first[k + side] + i) as u32, share(i)))
++                .collect()
++        });
++        let (mut i, mut j) = (0, 0);
++        while i + 1 < left.len() || j + 1 < right.len() {
++            let (l, r) = (left[i].0, right[j].0);
++            let climbs =
++                j + 1 == right.len() || i + 1 < left.len() && left[i + 1].1 <= right[j + 1].1;
++            if climbs {
++                i += 1;
++                triangles.push([l, r, left[i].0]);
++            } else {
++                j += 1;
++                triangles.push([l, r, right[j].0]);
++            }
++        }
++    }
++    ensure!(!triangles.is_empty(), "no bounded triangles");
++    Ok((points, triangles))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::f64::consts::{FRAC_PI_4, PI, TAU};
++
++    const AXES: [Xyz; 3] = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
++
++    fn plane() -> Sheet {
++        Sheet::Plane([[0.; 3], AXES[0], AXES[1]])
++    }
++
++    fn cylinder() -> Sheet {
++        Sheet::Cylinder {
++            basis: [[0.; 3], AXES[0], AXES[1], AXES[2]],
++            radius: 2.,
++        }
++    }
++
++    /// What [`filled`] does with one outline, and how large that is.
++    fn fill(sheet: &Sheet, ring: &[Uv]) -> (Vec<Uv>, Vec<[u32; 3]>, f64) {
++        let (points, triangles) = strips(sheet, &[along(sheet, ring).unwrap()]).unwrap();
++        let size = size(sheet, &points, &triangles);
++        (points, triangles, size)
++    }
++
++    fn size(sheet: &Sheet, points: &[Uv], triangles: &[[u32; 3]]) -> f64 {
++        triangles
++            .iter()
++            .map(|t| {
++                let n = across(t.map(|i| sheet.at(points[i as usize]).unwrap()));
++                dot(n, n).sqrt() / 2.
++            })
++            .sum()
++    }
++
++    #[test]
++    fn an_outline_open_by_a_hair_is_closed_and_a_gap_is_not() {
++        let square = |gap: f64| {
++            vec![
++                vec![[0., 0.], [1., 0.]],
++                // The other way round, and a little off.
++                vec![[1., 1.], [1. + gap, 0.]],
++                vec![[1., 1.], [0., 1.]],
++                vec![[0., 1.], [0., gap]],
++            ]
++        };
++        for gap in [0., 1e-4, 4e-3] {
++            let ring = outline(&plane(), &square(gap)).unwrap();
++            let size = area(&along(&plane(), &ring).unwrap()).abs();
++            assert!((size - 1.).abs() < 0.01, "{gap}: {size}");
++        }
++        assert!(outline(&plane(), &square(0.2)).is_err());
++    }
++
++    #[test]
++    fn a_tube_is_drawn_between_its_two_rings() {
++        let ring = |from: f64, way: f64, v: f64| -> Vec<Uv> {
++            (0..=12)
++                .map(|k| [from + way * TAU * k as f64 / 12., v])
++                .collect()
++        };
++        for (from, way) in [(0., 1.), (0., -1.), (1.3, 1.), (1.3 + TAU, -1.)] {
++            let tube = unrolled(&cylinder(), vec![ring(0., 1., 0.), ring(from, way, 3.)]).unwrap();
++            assert_eq!(tube.len(), 1);
++            let (_, _, size) = fill(&cylinder(), &tube[0]);
++            assert!(
++                (size / (TAU * 2. * 3.) - 1.).abs() < 0.01,
++                "{from} {way}: {size}"
++            );
++        }
++        assert!(unrolled(&cylinder(), vec![ring(0., 1., 0.)]).is_err());
++    }
++
++    #[test]
++    fn a_cone_is_drawn_up_to_its_tip() {
++        let cone = Sheet::Curved(ParametricSurface::ConeSurf {
++            apex: [0.; 3],
++            x: AXES[0],
++            y: AXES[1],
++            z: AXES[2],
++            half_angle: FRAC_PI_4,
++            envelope: [[0., 0.], [TAU, 2.]],
++            orient: true,
++        });
++        let foot = (0..=16).map(|k| [TAU * k as f64 / 16., 2.]).collect();
++        let whole = unrolled(&cone, vec![foot]).unwrap();
++        let (_, _, size) = fill(&cone, &whole[0]);
++        // Slant 2 at 45°: a mantle of π · √2 · 2.
++        assert!((size / (PI * 2f64.sqrt() * 2.) - 1.).abs() < 0.01, "{size}");
++    }
++
++    #[test]
++    fn a_curved_side_is_followed_without_a_gap() {
++        let sheet = cylinder();
++        let ring = [[0., 0.], [PI, 0.], [PI, 5.], [0., 5.]];
++        let (points, triangles, size) = fill(&sheet, &ring);
++        assert!(triangles.len() < 150, "{}", triangles.len());
++        assert!((size / (PI * 2. * 5.) - 1.).abs() < 0.002, "{size}");
++        let mut sides = BTreeMap::<(u32, u32), usize>::new();
++        for t in &triangles {
++            for (i, j) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
++                assert!(!sheet.bows(points[i as usize], points[j as usize]).unwrap());
++                *sides.entry((i.min(j), i.max(j))).or_default() += 1;
++            }
++        }
++        // A side with one triangle lies on the outline.
++        for ((i, j), _) in sides.iter().filter(|(_, n)| **n == 1) {
++            let (a, b) = (points[*i as usize], points[*j as usize]);
++            assert!((0..2).any(|k| {
++                (a[k] - b[k]).abs() < 1e-12
++                    && [0., [PI, 5.][k]].iter().any(|e| (a[k] - e).abs() < 1e-12)
++            }));
++        }
++        assert!(sides.values().all(|&n| n <= 2));
++    }
++
++    #[test]
++    fn a_hole_stays_open_and_an_outline_that_crosses_itself_is_filled() {
++        let square = |lo: f64, hi: f64| vec![[lo, lo], [hi, lo], [hi, hi], [lo, hi]];
++        let rings = [square(0., 3.), square(1., 2.)];
++        for sheet in [plane(), cylinder()] {
++            let (points, triangles) = strips(&sheet, &rings).unwrap();
++            let on = if matches!(sheet, Sheet::Plane(_)) {
++                1.
++            } else {
++                2.
++            };
++            assert!((size(&sheet, &points, &triangles) / (8. * on) - 1.).abs() < 0.001);
++        }
++        let (points, triangles) = flat(&rings).unwrap();
++        assert_eq!(triangles.len(), 8);
++        assert!((size(&plane(), &points, &triangles) - 8.).abs() < 1e-9);
++        // Two halves, drawn in opposite directions.
++        let bow_tie = [vec![
++            [0., 0.],
++            [1., 1.],
++            [2., 0.],
++            [2., 2.],
++            [1., 1.],
++            [0., 2.],
++        ]];
++        let (points, triangles) = strips(&plane(), &bow_tie).unwrap();
++        assert!((size(&plane(), &points, &triangles) - 2.).abs() < 1e-9);
++    }
++}
 --- a/src/research/native_saved_mesh.rs
 +++ b/src/research/native_saved_mesh.rs
-@@ -4070,6 +4070,10 @@
+@@ -6,6 +6,7 @@
+ use std::collections::{BTreeMap, BTreeSet};
+ use std::sync::OnceLock;
+ 
++mod drawn;
+ pub(crate) mod recovery;
+ 
+ #[derive(Debug, Clone, Serialize, Deserialize)]
+@@ -973,11 +974,10 @@
+     })
+ }
+ 
++/// On, for a program that shows the shapes: a free-form surface drawn a hair off
++/// is better than a hole.
+ pub(crate) fn hermite_recovery_enabled() -> bool {
+-    static ON: OnceLock<bool> = OnceLock::new();
+-    recovery::switch_enabled(|| {
+-        *ON.get_or_init(|| std::env::var_os("RVT_2085_HERMITE_RECOVERY").is_some())
+-    })
++    true
+ }
+ 
+ fn shared_chord_subdivisions_enabled() -> bool {
+@@ -1844,7 +1844,13 @@
+         }
+         pts.push(point::<2>(&endpoints[1]["uv"][side])?);
+         pts = match refine {
+-            EdgeSide::Plane => refined_plane_edge(g, index, face, cur, side, pts, limit - held)?,
++            EdgeSide::Plane => {
++                match refined_plane_edge(g, index, face, cur, side, pts.clone(), limit - held) {
++                    // Beside a face that cannot be read, its own points will do.
++                    Err(error) if !error.to_string().starts_with(PLANAR_BUDGET_EXCEEDED) => pts,
++                    refined => refined?,
++                }
++            }
+             EdgeSide::Cylinder => {
+                 match refined_curved_edge(g, index, face, cur, side, &pts, limit - held) {
+                     Ok(refined) => refined,
+@@ -2524,7 +2530,20 @@
+ }
+ /// Returns no mesh for a face with no trimming boundary (an auxiliary surface).
+ pub fn face(g: &ObjectGraph, fi: usize) -> Result<Option<FaceMesh>> {
+-    face_indexed(g, &PointerIndex::new(g), fi, None)
++    let index = PointerIndex::new(g);
++    let f = g.objects.get(fi).context("face index")?;
++    ensure!(f.class_name == "Face", "not Face");
++    let regions = f.fields["m_faceRegions"]
++        .as_array()
++        .context("face regions")?;
++    if !regions.is_empty() && index.resolve(fi, &f.fields["m_pFirstLoop"])?.is_some() {
++        let pi = index
++            .resolve(fi, &f.fields["m_pSurf"])?
++            .context("face surface")?;
++        ensure!(g.objects[pi].class_name == "Plane", FACE_REGIONS);
++        plane_regions_tile(g, &index, fi, pi, regions, &mut 0)?;
++    }
++    face_indexed(g, &index, fi, None)
+ }
+ fn face_indexed(
+     g: &ObjectGraph,
+@@ -2537,9 +2556,6 @@
+     let Some(mut li) = index.resolve(fi, &f.fields["m_pFirstLoop"])? else {
+         return Ok(None);
+     };
+-    let regions = f.fields["m_faceRegions"]
+-        .as_array()
+-        .context("face regions")?;
+     let pi = index
+         .resolve(fi, &f.fields["m_pSurf"])?
+         .context("face surface")?;
+@@ -2551,8 +2567,8 @@
+             CylinderTessellationProfile::default(),
+         )?));
+     }
+-    // `HermiteSurf` (RE-460) is routed only behind `RVT_2085_HERMITE_RECOVERY`, as its
+-    // bodies are measured against Revit's exports on the contributor's family alone (#2085).
++    // `HermiteSurf` (RE-460) is measured against Revit's exports on the contributor's
++    // family alone (#2085), so only what is shown asks for it.
+     if let Some(evidence) = hermite_perimeter.filter(|_| p.class_name == "HermiteSurf") {
+         let (mesh, repaired) = crate::native_parametric_mesh::face_with_perimeter_evidence(g, fi)?;
+         *evidence = Some(evidence.unwrap_or(false) || repaired);
+@@ -2566,12 +2582,9 @@
+         "unsupported surface {}",
+         p.class_name
+     );
+-    // The work of the whole face: the tests of its regions, its outer rings and a
+-    // second try after a split share one budget (#1748, #1770).
++    // The work of the whole face: its outer rings and a second try after a split
++    // share one budget (#1748, #1770).
+     let mut work = 0;
+-    if !regions.is_empty() {
+-        plane_regions_tile(g, index, fi, pi, regions, &mut work)?;
+-    }
+     let origin = point::<3>(&p.fields["m_origin"])?;
+     let x = point::<3>(&p.fields["m_xVec"])?;
+     let y = point::<3>(&p.fields["m_yVec"])?;
+@@ -3306,12 +3319,6 @@
+     let index = PointerIndex::new(g);
+     let face = g.objects.get(fi).context("face index")?;
+     ensure!(face.class_name == "Face", "not Face");
+-    ensure!(
+-        face.fields["m_faceRegions"]
+-            .as_array()
+-            .is_some_and(|items| items.is_empty()),
+-        "face regions need subdivision"
+-    );
+     let surface_index = index
+         .resolve(fi, &face.fields["m_pSurf"])?
+         .context("face surface")?;
+@@ -4070,6 +4077,10 @@
      pub has_collapsed_ruled_profile: bool,
      pub primitives: Vec<Primitive>,
      pub diagnostics: Vec<String>,
@@ -606,7 +1462,7 @@
      pub unbounded_faces: usize,
      /// Boundary-empty cutout records recognized by an observed saved profile.
      /// Their source records remain in the native graph; no surface is invented.
-@@ -4156,6 +4160,43 @@
+@@ -4156,6 +4167,42 @@
  ) -> GraphicsMeshes {
      graphics_impl(g, resolver, detail_level, true, true, false)
  }
@@ -626,7 +1482,6 @@
 +    empty_trim_faces: usize,
 +    unbounded_faces: usize,
 +    has_collapsed_ruled_profile: bool,
-+    hermite_perimeter: Option<bool>,
 +}
 +/// What was read of the symbols that several elements place.
 +#[derive(Default)]
@@ -650,7 +1505,17 @@
  fn graphics_impl<'a>(
      g: &'a ObjectGraph,
      resolver: &dyn Fn(u64) -> Option<&'a ObjectGraph>,
-@@ -4227,196 +4268,260 @@
+@@ -4207,9 +4254,7 @@
+     // Each owner graph's empty-trim evidence, from one walk of it: the walk
+     // for each unbounded face cost faces × objects (#1833).
+     let mut empty_trims = BTreeMap::new();
+-    let recover_hermite = hermite_recovery_enabled();
+     // Evidence from one resolved owner cannot qualify another owner's Hermite faces.
+-    let mut hermite_perimeters = BTreeMap::<Option<u64>, bool>::new();
+     for selected in selection.selected {
+         let g = match selected.source_owner_id {
+             None => g,
+@@ -4227,202 +4272,249 @@
              .or_insert_with(|| PointerIndex::new(g));
          let oi = selected.object_index;
          let obj = &g.objects[oi];
@@ -676,16 +1541,12 @@
 -                                if surface.class_name == "RuledSurf"
 -                                    && ["m_pProfileCurve1", "m_pProfileCurve2"].iter().any(|name| {
 -                                        surface.fields[*name]["pointer_token"].as_u64() == Some(0)
--                                    })
--                                {
--                                    out.has_collapsed_ruled_profile = true;
 +        let kept = selected
 +            .source_owner_id
 +            .and_then(|id| KEPT.with(|kept| kept.borrow().as_ref()?.parts.get(&(id, oi)).cloned()));
 +        let read = kept.unwrap_or_else(|| {
 +            let mut read = Read::default();
 +            let mut decoded = Vec::new();
-+            let mut hermite_perimeter = None;
 +            let result = (|| -> Result<()> {
 +                if obj.class_name == "Geometry" {
 +                    for ptr in obj.fields["m_pFaces"]
@@ -694,12 +1555,7 @@
 +                    {
 +                        let fi = index.resolve(oi, ptr)?.context("null geometry face")?;
 +                        read.tried_faces += 1;
-+                        let got = match face_indexed(
-+                            g,
-+                            index,
-+                            fi,
-+                            recover_hermite.then_some(&mut hermite_perimeter),
-+                        ) {
++                        let got = match drawn::faces_drawn(g, index, fi) {
 +                            Ok(got) => got,
 +                            Err(e) => {
 +                                read.refused_faces += 1;
@@ -708,7 +1564,7 @@
 +                            }
 +                        };
 +                        match got {
-+                            Some(m) => {
++                            Some(drawn) => {
 +                                let face = &g.objects[fi];
 +                                if let Some(si) = index.resolve(fi, &face.fields["m_pSurf"])? {
 +                                    let surface = &g.objects[si];
@@ -722,24 +1578,28 @@
 +                                    {
 +                                        read.has_collapsed_ruled_profile = true;
 +                                    }
++                                }
++                                for m in drawn {
++                                    let normals = if m.normals.len() == m.vertices.len() {
++                                        m.normals
++                                    } else {
++                                        vec![m.normal; m.vertices.len()]
++                                    };
++                                    decoded.push(Primitive {
++                                        source_owner_id: selected.source_owner_id,
++                                        object_index: oi,
++                                        face_tag: m.face_tag,
++                                        render_style_id: m.render_style_id,
++                                        material_id: None,
++                                        vertices: m.vertices,
++                                        normals,
++                                        triangles: m.triangles,
++                                        hidden: selected.hidden,
++                                        filtered: selected.filtered,
+                                     })
+-                                {
+-                                    out.has_collapsed_ruled_profile = true;
                                  }
-+                                let normals = if m.normals.len() == m.vertices.len() {
-+                                    m.normals.clone()
-+                                } else {
-+                                    vec![m.normal; m.vertices.len()]
-+                                };
-+                                decoded.push(Primitive {
-+                                    source_owner_id: selected.source_owner_id,
-+                                    object_index: oi,
-+                                    face_tag: m.face_tag,
-+                                    render_style_id: m.render_style_id,
-+                                    material_id: None,
-+                                    vertices: m.vertices,
-+                                    normals,
-+                                    triangles: m.triangles,
-+                                    hidden: selected.hidden,
-+                                    filtered: selected.filtered,
-+                                })
                              }
 -                            let normals = if m.normals.len() == m.vertices.len() {
 -                                m.normals.clone()
@@ -940,7 +1800,8 @@
 +                            normals.is_empty() || normals.len() == triangles.len(),
 +                            "unsupported normal cardinality"
 +                        );
-+                    }
+                     }
+-                    expanded_triangles.push([base, base + 1, base + 2]);
 +                    let facet_normals = !normals.is_empty();
 +
 +                    let mut expanded_vertices = Vec::new();
@@ -967,8 +1828,7 @@
 +                            expanded_normals.push(normal);
 +                        }
 +                        expanded_triangles.push([base, base + 1, base + 2]);
-                     }
--                    expanded_triangles.push([base, base + 1, base + 2]);
++                    }
 +                    let (vertices, normals, triangles) =
 +                        (expanded_vertices, expanded_normals, expanded_triangles);
 +                    decoded.push(Primitive {
@@ -990,16 +1850,6 @@
 +                        hidden: selected.hidden,
 +                        filtered: selected.filtered,
 +                    })
-+                }
-+                Ok(())
-+            })();
-+            match result {
-+                Ok(()) => {
-+                    if let Some(refine) = REFINE.get() {
-+                        refine(&mut decoded);
-+                    }
-+                    read.primitives = decoded;
-+                    read.hermite_perimeter = hermite_perimeter;
                  }
 -                let (vertices, normals, triangles) =
 -                    (expanded_vertices, expanded_normals, expanded_triangles);
@@ -1022,10 +1872,31 @@
 -                    hidden: selected.hidden,
 -                    filtered: selected.filtered,
 -                })
-+                Err(e) => read.failure = Some(format!("object {oi}: {e:#}")),
-             }
+-            }
 -            for mesh in &mut decoded {
 -                transform(mesh, selected.world_transform)?
+-            }
+-            Ok(())
+-        })();
+-        match result {
+-            Ok(()) => {
+-                if let Some(repaired) = hermite_perimeter {
+-                    *hermite_perimeters
+-                        .entry(selected.source_owner_id)
+-                        .or_default() |= repaired;
++                Ok(())
++            })();
++            match result {
++                Ok(()) => {
++                    if let Some(refine) = REFINE.get() {
++                        refine(&mut decoded);
++                    }
++                    read.primitives = decoded;
+                 }
+-                out.primitives.extend(decoded);
++                Err(e) => read.failure = Some(format!("object {oi}: {e:#}")),
+             }
+-            Err(e) => out.diagnostics.push(format!("object {oi}: {e:#}")),
 +            let read = std::rc::Rc::new(read);
 +            if let Some(id) = selected.source_owner_id {
 +                let triangles = read
@@ -1042,12 +1913,7 @@
 +                        kept.parts.insert((id, oi), read.clone());
 +                    }
 +                });
-             }
--            Ok(())
--        })();
--        match result {
--            Ok(()) => {
--                if let Some(repaired) = hermite_perimeter {
++            }
 +            read
 +        });
 +        out.tried_faces += read.tried_faces;
@@ -1059,7 +1925,6 @@
 +        let mut placed = std::rc::Rc::try_unwrap(read).unwrap_or_else(|read| Read {
 +            primitives: read.primitives.clone(),
 +            failure: read.failure.clone(),
-+            hermite_perimeter: read.hermite_perimeter,
 +            ..Read::default()
 +        });
 +        let moved = placed.primitives.iter_mut().try_for_each(|mesh| {
@@ -1067,21 +1932,18 @@
 +            transform(mesh, selected.world_transform)
 +        });
 +        match (placed.failure, moved) {
-+            (None, Ok(())) => {
-+                if let Some(repaired) = placed.hermite_perimeter {
-                     *hermite_perimeters
-                         .entry(selected.source_owner_id)
-                         .or_default() |= repaired;
-                 }
--                out.primitives.extend(decoded);
-+                out.primitives.extend(placed.primitives);
-             }
--            Err(e) => out.diagnostics.push(format!("object {oi}: {e:#}")),
++            (None, Ok(())) => out.primitives.extend(placed.primitives),
 +            (Some(failure), _) => out.diagnostics.push(failure),
 +            (None, Err(e)) => out.diagnostics.push(format!("object {oi}: {e:#}")),
          }
      }
-     if hermite_perimeters.values().any(|repaired| !repaired) {
+-    if hermite_perimeters.values().any(|repaired| !repaired) {
+-        out.diagnostics
+-            .push("Hermite surface outside the coordinated repair scope".into());
+-    }
+     out
+ }
+ fn transform(p: &mut Primitive, m: [[f64; 4]; 4]) -> Result<()> {
 --- a/src/research/native_saved_scene.rs
 +++ b/src/research/native_saved_scene.rs
 @@ -294,20 +294,24 @@

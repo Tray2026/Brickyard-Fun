@@ -94,13 +94,13 @@ export function showReport(app, r, { dialog }) {
   if (r.rooms) out.push(h('li', `${plural(r.rooms, 'room')} had no outline and no walls around ${r.rooms === 1 ? 'it' : 'them'}.`));
   for (const s of r.skipped || []) if (WHY[s.reason] && s.count) out.push(h('li', WHY[s.reason](s.count) + (s.phase ? ` (${s.phase})` : '') + ' were left out.'));
   if (r.phase) out.push(h('li', `Rooms are from the “${r.phase}” phase, the latest one that has any.`));
-  const best = r.version >= 2023 && r.version <= 2025;
+  const best = r.version >= 2015 && r.version <= 2025;
   dialog('What came across', [
     h('p', h('b', r.file), h('br'), h('span.quiet', [r.version && 'Revit ' + r.version, r.saved && 'saved ' + String(r.saved).slice(0, 10)].filter(Boolean).join(', '))),
     h('p', `${plural(total, 'thing')} on ${plural(r.levels, 'level')} came across as real walls, doors, rooms and so on, with what the file says about each one in Properties.`),
     h('div.tally', list.map(([k, n]) => h('div', h('b', n.toLocaleString()), h('span', word(k))))),
     out.length > 0 && [h('h3', 'Worth checking'), h('ul', out)],
     h('h3', 'Not read from Revit files'), h('p', 'Grids, sheets, saved views, dimensions, tags, text, which side doors are hung, and links to other files. Plans, elevations and schedules here are drawn afresh from the building.'),
-    h('p.quiet', (best ? '' : `Files from Revit 2023 to 2025 read best. ${r.version ? `Reading ${r.version} files is still experimental, so check anything that matters. ` : ''}`) + 'Revit files can’t be written, so your changes are saved as a Draftyard project. To take them back to Revit, export IFC and open or link that.'),
+    h('p.quiet', (best ? '' : `Files from Revit 2015 to 2025 read best. ${r.version ? `Reading ${r.version} files is still experimental, so check anything that matters. ` : ''}`) + 'Revit files can’t be written, so your changes are saved as a Draftyard project. To take them back to Revit, export IFC and open or link that.'),
   ], [{ label: 'Done', primary: true }], { wide: 560 });
 }

@@ -893,11 +893,14 @@ fn shaped(
     let mut looks: Vec<Look> = vec![Look::default(); count];
     for ((_, t), own) in tris.iter().zip(&corners) {
         let p = t.map(|i| points[i as usize]);
-        let Some(n) = unit(cross(sub(p[1], p[0]), sub(p[2], p[0]))) else {
+        let across = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+        let Some(n) = unit(across) else {
             continue;
         };
+        let size = dot(across, across).sqrt();
         for k in 0..3 {
-            // Each face counts by the angle it fills, however it is cut up.
+            // Each face counts by the angle it fills, however it is cut up, and
+            // by its size: a flat side stays flat beside its rounded edge.
             let sides = (unit(sub(p[(k + 1) % 3], p[k])), unit(sub(p[(k + 2) % 3], p[k])));
             let (Some(a), Some(b)) = sides else { continue };
             let angle = dot(a, b).clamp(-1.0, 1.0).acos();
@@ -906,7 +909,7 @@ fn shaped(
                 look.first = n;
             }
             look.bent |= dot(look.first, n) < 0.9999;
-            look.sum = std::array::from_fn(|i| look.sum[i] + n[i] * angle);
+            look.sum = std::array::from_fn(|i| look.sum[i] + n[i] * angle * size);
         }
     }
     let bodies = (0..pieces)

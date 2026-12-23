@@ -9,17 +9,20 @@ offline. Projects are kept in the browser; File → Save a copy writes a `.draft
 
 ## Opening Revit files
 
-A file is read on your own device and is never uploaded; it can be in a zip. Revit's format isn't published, so reading it
-is a best effort by [rvt-rs](https://github.com/DrunkOnJava/rvt-rs), and how much comes across depends
-on the version that saved the file:
+A file is read on your own device and is never uploaded; it can be in a zip. Revit's format isn't
+published, so reading it is a best effort by [rvt-rs](https://github.com/DrunkOnJava/rvt-rs), and how
+much comes across depends on the version that saved the file:
 
 | Saved by | What to expect |
 | --- | --- |
-| Revit 2023–2025 | Best. Walls with their layers, floors, roofs, rooms and levels, and most doors, windows and furniture in their own shapes |
-| Revit 2008–2022 | Experimental. Walls, floors, rooms and levels come across, but many other things only as a box of the right size. Draftyard draws doors, windows, trees and lights of its own where it can tell what a box stands for |
+| Revit 2015–2025 | Best. Walls with their layers, floors, roofs, rooms and levels, and most doors, windows, furniture and fittings in their own shapes and colours |
+| Revit 2008–2014 | Experimental. Walls, floors, rooms and levels should come across, but many other things only as a box of the right size. Draftyard draws doors, windows, trees and lights of its own where it can tell what a box stands for |
 | Revit 2026–2027 | Experimental |
 | Before 2008 | Not read |
 | Families (`.rfa`) | What is in them is listed, but their shape isn't read |
+
+It has been tried with real projects saved by Revit 2015 to 2020 and 2023 to 2025, and with one very
+small file from 2022. The other versions haven't been tried.
 
 Reading takes Safari 16.4 or later, or Chrome, Edge or Firefox from 2021 on, and a few seconds for every
 20 MB. Big files need a lot of memory (about 800 MB for one of 140 MB), so a tablet may not manage what a
@@ -45,7 +48,8 @@ there). `node tests/fixture.mjs` remakes the file the import tests use.
 ## Licences
 
 - [rvt-rs](https://github.com/DrunkOnJava/rvt-rs) 0.29.0, Apache License 2.0, with the changes in
-  `tools/rvt-web/rvt.patch`, which make it use less memory and time. See `rvt/rvt-rs-LICENSE.txt` and
+  `tools/rvt-web/rvt.patch`: it takes less memory and time, reads the shapes Revit saved in files from
+  2015 to 2022, and draws surfaces it would leave out. See `rvt/rvt-rs-LICENSE.txt` and
   `rvt/rvt-rs-NOTICE.txt`.
 - [earcut](https://github.com/mapbox/earcut) 3.0.1, ISC License, in `js/lib/earcut.js`.
 - [Barlow](https://github.com/jpt/barlow), SIL Open Font License 1.1. See `fonts/Barlow-OFL.txt`.
