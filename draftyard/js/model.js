@@ -1,7 +1,7 @@
 // The building worked out from the document: how walls join, what each opening
 // cuts, where roofs meet walls, what every room encloses, and each element's
 // solid. When the document changes only what is affected is built again.
-import { Grid, angle, area, bounds, ccw, dist, dot, inside, left, lerp, mad, perimeter, sub, unit } from './geom.js';
+import { Grid, angle, area, bounds, ccw, dist, dot, half, inside, left, lerp, mad, perimeter, sub, unit } from './geom.js';
 import { neighbours, solveJoins } from './joins.js';
 import { network, outlines, regionAt, regions } from './regions.js';
 import { profileUnder, roofShape, underOf } from './roofs.js';
@@ -15,6 +15,7 @@ import { categoryOf } from './catalog.js';
 
 const r4 = v => Math.round(v * 1e4), ring4 = r => r.map(p => r4(p[0]) + ',' + r4(p[1])).join(' ');
 export const HOSTED = new Set(['door', 'window', 'opening']);
+const BEDDED = new Set(['floor', 'ceiling', 'roof']);
 const SOLID = new Set(['wall', 'door', 'window', 'opening', 'floor', 'ceiling', 'roof', 'column', 'beam', 'stair', 'railing', 'component', 'room']);
 
 /** The move that takes something standing at `o` to where it stands `n`: [shift, turn, mirrored]. */
@@ -126,9 +127,25 @@ export class Model {
     return { at: mad(mad(w.a, d, e.d), n, (l - r) / 2), turn: angle(d) + (w.flip ? Math.PI : 0), T: l + r, z: this.doc.z(w.level) + (e.sill || 0), d, wall: w };
   }
   hostedBy(id) { const out = []; for (const c of HOSTED) for (const e of this.doc.of(c)) if (e.host === id) out.push(e); return out; }
+  /** The holes through a wall, along it and up. An opening that reaches the end of the wall runs out through it, whatever the corner there is like. */
   openingsOf(w, hosted) {
-    const z = this.doc.z(w.level);
-    return hosted.map(e => { const t = this.doc.typeOf(e), W = e.w || t.w, H = e.h || t.h, s = z + (e.sill || 0); return { s0: e.d - W / 2, s1: e.d + W / 2, z0: s, z1: s + H, id: e.id }; });
+    const z = this.doc.z(w.level), { l, r } = this.sides(w), L = dist(w.a, w.b), out = 3 * (l + r);
+    return hosted.map(e => {
+      const t = this.doc.typeOf(e), W = e.w || t.w, H = e.h || t.h, z0 = z + (e.sill || 0), s0 = e.d - W / 2, s1 = e.d + W / 2, free = e.cat === 'opening';
+      return { s0: free && s0 < 1e-3 ? -out : s0, s1: free && s1 > L - 1e-3 ? L + out : s1, z0, z1: z0 + H, id: e.id };
+    });
+  }
+  /** What a wall drawn here covers at a height: its footprint, less what openings take off its ends. */
+  footAt(e, z) {
+    const free = (this.hosted.get(e.id) || []).filter(h => h.cat === 'opening');
+    let ring = this.feet.get(e.id)?.ring;
+    if (!ring || !free.length) return ring;
+    const d = unit(sub(e.b, e.a)), at = dot(e.a, d), L = dist(e.a, e.b);
+    for (const o of this.openingsOf(e, free)) if (z > o.z0 && z < o.z1) {
+      if (o.s0 < 0) ring = half(ring, d, at + o.s1);
+      if (o.s1 > L) ring = half(ring, [-d[0], -d[1]], -at - o.s0);
+    }
+    return ring.length > 2 ? ring : undefined;
   }
   /** Floors are cut through where a stair comes up. */
   wells(floor) {
@@ -298,6 +315,7 @@ export class Model {
   //   t, r, m  how far it has been moved, turned and mirrored since, for the rest
   //   k        what must stay the same for the shape still to be true (see stamp)
   //   open     its faces leave gaps, so it has no inside to fill or volume to give
+  //   own      a wall whose outline is more than a rectangle, which it loses when it is built afresh
   // A type may have one too, `proto`, and new elements of it are drawn from that.
 
   /** Where something placed at a point is standing: x, y, z, turn, and which ways it is flipped. */
@@ -349,6 +367,38 @@ export class Model {
     return parts.length && box[0] < Infinity ? { parts, box, came: true, open: !!open } : null;
   }
 
+  /**
+   * The layers of a wall, floor, ceiling or roof that came as one solid, to lay over it where it is cut: {t, m, main,
+   * faces}, outside or top first. Each face has its plane (n, d), what plane that is (on), and upright planes round it
+   * (walls) if there are more. A face counts if there is another as far behind it as the layers are thick; so a
+   * skirting on a wall, or a slab made thicker in one place, keeps what it is mostly made of.
+   */
+  beds(e, g = this.geo.get(e.id)) {
+    if (!g?.came || g.open) return null;
+    if (g.beds !== undefined) return g.beds;
+    const list = this.doc.typeOf(e).layers, wall = e.cat === 'wall', deep = this.thickness(this.doc.typeOf(e));
+    g.beds = null;
+    if (!(list?.length > 1) || (wall ? !e.a || e.thick : !BEDDED.has(e.cat))) return null;
+    const out = wall && left(unit(sub(e.b, e.a))).map(v => (e.flip ? -v : v)), planes = [], tops = [];
+    for (const { pos, idx, glass } of g.parts) for (const l of [idx, glass]) for (let i = 0; i < l.length; i += 3) {
+      const [a, b, c] = [l[i] * 3, l[i + 1] * 3, l[i + 2] * 3].map(k => [pos[k], pos[k + 1], pos[k + 2]]), u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+      const x = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], A = Math.hypot(...x);
+      if (A < 1e-7) continue;
+      const n = x.map(k => k / A), up = wall ? n[0] * out[0] + n[1] * out[1] : n[2];
+      if (Math.abs(up) < (wall ? 0.9999 : 0.05)) continue;
+      const d = n[0] * a[0] + n[1] * a[1] + n[2] * a[2], near = p => Math.abs(p.d - d) < 5e-4 && p.n[0] * n[0] + p.n[1] * n[1] + p.n[2] * n[2] > 0.999999;
+      let p = planes.find(near);
+      if (!p) planes.push(p = { n, d, up: up > 0, area: 0 });
+      p.area += A / 2;
+      if (up > 0) tops.push([p, a, b, c]);
+    }
+    const backed = planes.filter(p => p.up && planes.some(q => !q.up && Math.abs(p.d + q.d - deep) < 2e-3 && p.n[0] * q.n[0] + p.n[1] * q.n[1] + p.n[2] * q.n[2] < -0.999999)).sort((a, b) => b.area - a.area);
+    if (!backed.length) return null;
+    const upright = (a, b) => { const l = Math.hypot(b[0] - a[0], b[1] - a[1]), n = [-(b[1] - a[1]) / l, (b[0] - a[0]) / l, 0]; return [...n, n[0] * a[0] + n[1] * a[1]]; };
+    const faces = wall || backed.length < 2 ? [{ ...backed[0], on: 0 }] : tops.filter(([p]) => backed.includes(p)).map(([p, a, b, c]) => ({ n: p.n, d: p.d, on: backed.indexOf(p), walls: [upright(a, b), upright(b, c), upright(c, a)] }));
+    return g.beds = { t: list.map(y => y.t), m: list.map(y => this.P(y.m)), main: this.P((list.find(y => y.role === 'structure') || list[0]).m), faces };
+  }
+
   // ---- Rooms and outlines ----
 
   wallsAt(level) {
@@ -381,7 +431,7 @@ export class Model {
   /** Length, area and the like, for the palette and schedules. */
   facts(e) {
     const f = {}, t = this.doc.typeOf(e);
-    if (e.mesh?.q) return { ...e.mesh.q, volume: e.mesh.q.volume ?? this.volume(e.id), ...(t.layers && e.cat === 'wall' ? { width: this.thickness(t) } : {}) };
+    if (e.mesh?.q) return { ...e.mesh.q, volume: e.mesh.q.volume ?? this.volume(e.id), ...(t.layers && e.cat === 'wall' && !t.fixed ? { width: this.thickness(t) } : {}) };
     switch (e.cat) {
       case 'wall': { f.length = dist(e.a, e.b); f.volume = this.volume(e.id); f.width = e.thick || this.thickness(t); f.area = t.kind === 'curtain' ? f.length * (this.topOf(e) - this.z(e)) : f.volume / f.width; break; }
       case 'floor': case 'ceiling': { const holes = [...(e.holes || []), ...(e.cat === 'floor' ? this.wells(e) : [])]; f.area = Math.abs(area(e.poly)) - holes.reduce((s, h) => s + Math.abs(area(h)), 0); f.perimeter = perimeter(e.poly); f.width = this.thickness(t); f.volume = e.mesh ? this.volume(e.id) : f.area * f.width; break; }

@@ -2,10 +2,10 @@
 //! openings cut, plus the feature edges a drawing shows.
 
 use crate::outward::{closes, outward};
-use crate::thin::{lines, parted, settle};
+use crate::thin::{Corners, folds, lines, parted, settle, trim};
 use rvt::ifc::IfcModel;
-use rvt::ifc::entities::{IfcEntity, PropertyValue};
-use rvt::ifc::gltf::build_gltf;
+use rvt::ifc::entities::{Extrusion, IfcEntity, PropertyValue};
+use rvt::ifc::gltf::{GltfDocument, build_gltf};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
@@ -45,6 +45,9 @@ pub(crate) type V3 = [f64; 3];
 
 pub(crate) fn sub(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn add(a: V3, b: V3) -> V3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 pub(crate) fn dot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -188,6 +191,126 @@ fn split(poly: &[P], d: &dyn Fn(V3) -> f64) -> (Vec<P>, Vec<P>) {
     (pos, neg)
 }
 
+impl Prism {
+    /// The hole as it goes through a solid made of these pieces: right through
+    /// it, or not at all if it ends less than half-way in. Then it was made for
+    /// something beside it.
+    pub fn through(&self, pieces: &[&Tri]) -> Option<Prism> {
+        /// Past the far side by this much, and layers this near are one.
+        const PAST: f64 = 0.1;
+        const TOUCH: f64 = 0.01;
+        let n = self.poly.len() as f64;
+        let mid = [0, 1].map(|k| self.poly.iter().map(|p| p[k]).sum::<f64>() / n);
+        let faces: Vec<[V3; 3]> = pieces
+            .iter()
+            .flat_map(|m| m.t.iter().map(|t| t.map(|i| m.v[i as usize])))
+            .map(|t| {
+                t.map(|p| {
+                    let r = sub(p, self.o);
+                    [dot(r, self.a), dot(r, self.b), dot(r, self.c)]
+                })
+            })
+            .collect();
+        // Where the solid begins and ends along the hole, seen at one place in it.
+        let hand = dot(cross(self.a, self.b), self.c).signum();
+        let solid = |at: [f64; 2]| -> Vec<(f64, f64)> {
+            let mut met: Vec<(f64, bool)> = faces
+                .iter()
+                .filter_map(|[a, b, c]| {
+                    let side = |p: &V3, q: &V3| (q[0] - p[0]) * (at[1] - p[1]) - (q[1] - p[1]) * (at[0] - p[0]);
+                    let s = [side(b, c), side(c, a), side(a, b)];
+                    let whole: f64 = s.iter().sum();
+                    let within = s.iter().all(|&x| x > 0.0) || s.iter().all(|&x| x < 0.0);
+                    (within && whole.abs() > 1e-12)
+                        .then(|| ((s[0] * a[2] + s[1] * b[2] + s[2] * c[2]) / whole, whole * hand < 0.0))
+                })
+                .collect();
+            met.sort_by(|p, q| p.0.total_cmp(&q.0));
+            let (mut runs, mut deep, mut from): (Vec<(f64, f64)>, i32, f64) = (Vec::new(), 0, 0.0);
+            for (at, enters) in met {
+                if enters && deep == 0 {
+                    from = at;
+                }
+                deep += if enters { 1 } else { -1 };
+                if deep < 0 {
+                    return Vec::new();
+                }
+                if deep == 0 {
+                    match runs.last_mut() {
+                        Some(last) if from - last.1 < TOUCH => last.1 = at,
+                        _ => runs.push((from, at)),
+                    }
+                }
+            }
+            if deep == 0 { runs } else { Vec::new() }
+        };
+        // Not quite the middle, which is often just where two faces meet.
+        let place = |p: [f64; 2], k: f64| [0, 1].map(|i| mid[i] + (p[i] - mid[i]) * k + 1e-3 * (i as f64 + 1.7));
+        let mut hole = self.clone();
+        let here = solid(place(mid, 0.0));
+        let share = |&(from, to): &(f64, f64)| (self.c1.min(to) - self.c0.max(from)) / (to - from).max(1e-9);
+        for (from, to) in here.iter().copied().filter(|r| share(r) > 0.0 && share(r) < 0.5) {
+            if self.c0 <= from {
+                hole.c1 = hole.c1.min(from);
+            } else if self.c1 >= to {
+                hole.c0 = hole.c0.max(to);
+            } else {
+                return None;
+            }
+        }
+        // It may slope, so that it ends elsewhere at the hole's corners.
+        for at in std::iter::once(place(mid, 0.0)).chain(self.poly.iter().map(|&p| place(p, 0.98))) {
+            let there = solid(at);
+            if there.len() != here.len() {
+                continue;
+            }
+            for ((from, to), _) in there.iter().zip(&here).filter(|(_, r)| share(r) >= 0.5) {
+                hole.c0 = hole.c0.min(from - PAST);
+                hole.c1 = hole.c1.max(to + PAST);
+            }
+        }
+        (hole.c1 - hole.c0 > 1e-6).then_some(hole)
+    }
+}
+
+impl Prism {
+    /// The hole of something set into a solid, which goes on past the solid's
+    /// edge if the two end at the same place or near it. None if the solid is
+    /// open there already, or somewhere else altogether.
+    pub fn set_into(&self, solid: &Tri) -> Option<Prism> {
+        /// Half an inch.
+        const NEAR: f64 = 0.042;
+        let at: Vec<[f64; 2]> = solid.v.iter().map(|&p| [dot(sub(p, self.o), self.a), dot(sub(p, self.o), self.b)]).collect();
+        let reach = |points: &[[f64; 2]], k: usize| {
+            points.iter().map(|p| p[k]).fold([f64::INFINITY, f64::NEG_INFINITY], |r, x| [r[0].min(x), r[1].max(x)])
+        };
+        let (mut both, mut hole) = ([[0.0; 2]; 2], [[0.0; 2]; 2]);
+        for k in 0..2 {
+            let ([lo, hi], [from, to]) = (reach(&self.poly, k), reach(&at, k));
+            both[k] = [lo.max(from), hi.min(to)];
+            hole[k] = [if lo < from + NEAR { from - REACH } else { lo }, if hi > to - NEAR { to + REACH } else { hi }];
+            if both[k][1] - both[k][0] < NEAR {
+                return None;
+            }
+        }
+        // Looked at in a few places, none where faces are likely to meet.
+        let met = |s: [f64; 2]| {
+            let p = [0, 1].map(|k| both[k][0] + (both[k][1] - both[k][0]) * s[k]);
+            solid.t.iter().any(|t| {
+                let [a, b, c] = t.map(|i| at[i as usize]);
+                let side = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+                let s = [side(a, b, p), side(b, c, p), side(c, a, p)];
+                s.iter().all(|&x| x > 0.0) || s.iter().all(|&x| x < 0.0)
+            })
+        };
+        if ![[0.503, 0.507], [0.254, 0.251], [0.747, 0.258], [0.743, 0.752], [0.256, 0.749]].into_iter().any(met) {
+            return None;
+        }
+        let [[x0, x1], [y0, y1]] = hole;
+        Some(Prism { poly: vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]], ..self.clone() })
+    }
+}
+
 /// `mesh` with `prism` taken out and the sides of the hole closed.
 pub fn subtract(mesh: &Tri, prism: &Prism) -> Tri {
     let to_u = |p: V3| {
@@ -254,8 +377,9 @@ pub fn subtract(mesh: &Tri, prism: &Prism) -> Tri {
         })
         .collect();
     let mut weld = Weld::default();
-    // Per side: along-edge and across-body extents of the cut.
-    let mut cuts = vec![[f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY]; sides.len()];
+    // Where the body's surface ends at each side of the hole: how far along the
+    // side each piece of it begins and ends, and how deep it lies at both.
+    let mut rims: Vec<Vec<[f64; 4]>> = vec![Vec::new(); sides.len()];
     for t in &mesh.t {
         let tri: Vec<P> = t
             .iter()
@@ -307,23 +431,16 @@ pub fn subtract(mesh: &Tri, prism: &Prism) -> Tri {
                 let (x, y) = (inside[i].u, inside[(i + 1) % inside.len()].u);
                 let d = |u: V3| (u[0] - p[0]) * nrm[0] + (u[1] - p[1]) * nrm[1];
                 if d(x).abs() < 1e-5 && d(y).abs() < 1e-5 {
-                    for u in [x, y] {
-                        let along = (u[0] - p[0]) * dir[0] + (u[1] - p[1]) * dir[1];
-                        let c = &mut cuts[s];
-                        c[0] = c[0].min(along);
-                        c[1] = c[1].max(along);
-                        c[2] = c[2].min(u[2]);
-                        c[3] = c[3].max(u[2]);
+                    let along = |u: V3| (u[0] - p[0]) * dir[0] + (u[1] - p[1]) * dir[1];
+                    let (from, to) = (along(x), along(y));
+                    if (to - from).abs() > 1e-6 {
+                        rims[s].push(if from < to { [from, to, x[2], y[2]] } else { [to, from, y[2], x[2]] });
                     }
                 }
             }
         }
     }
-    for (s, (p, dir, _, _)) in sides.iter().enumerate() {
-        let [a0, a1, w0, w1] = cuts[s];
-        if !(a1 - a0 > 1e-4 && w1 - w0 > 1e-4) {
-            continue;
-        }
+    for ((p, dir, _, _), rim) in sides.iter().zip(&rims) {
         let at = |along: f64, w: f64| -> V3 {
             let (u, v) = (p[0] + dir[0] * along, p[1] + dir[1] * along);
             let mut r = prism.o;
@@ -333,26 +450,69 @@ pub fn subtract(mesh: &Tri, prism: &Prism) -> Tri {
             r
         };
         // Facing into the hole.
-        let q = [at(a0, w0), at(a0, w1), at(a1, w1), at(a1, w0)];
         let want = [
             -(prism.a[0] * dir[1] - prism.b[0] * dir[0]),
             -(prism.a[1] * dir[1] - prism.b[1] * dir[0]),
             -(prism.a[2] * dir[1] - prism.b[2] * dir[0]),
         ];
-        let nrm = cross(sub(q[1], q[0]), sub(q[2], q[0]));
-        if dot(nrm, want) >= 0.0 {
-            weld.fan(&q);
-        } else {
-            weld.fan(&[q[3], q[2], q[1], q[0]]);
+        for [from, to, a, b, c, d] in between(rim) {
+            let q = [at(from, a), at(from, c), at(to, d), at(to, b)];
+            let nrm = add(cross(sub(q[1], q[0]), sub(q[2], q[0])), cross(sub(q[2], q[0]), sub(q[3], q[0])));
+            if dot(nrm, want) >= 0.0 {
+                weld.fan(&q);
+            } else {
+                weld.fan(&[q[3], q[2], q[1], q[0]]);
+            }
         }
     }
     weld.out
 }
 
+/// What a side of a hole needs to close it: from, to, and how deep it begins
+/// and ends at each. `rim` is where the surface meets that side, front and back.
+fn between(rim: &[[f64; 4]]) -> Vec<[f64; 6]> {
+    const SAME: f64 = 1e-4;
+    let deep = |r: &[f64; 4], x: f64| r[2] + (r[3] - r[2]) * (x - r[0]) / (r[1] - r[0]);
+    let mut stops: Vec<f64> = rim.iter().flat_map(|r| [r[0], r[1]]).collect();
+    stops.sort_by(f64::total_cmp);
+    stops.dedup_by(|b, a| *b - *a < SAME);
+    let mut out: Vec<[f64; 6]> = Vec::new();
+    for pair in stops.windows(2) {
+        let (from, to) = (pair[0], pair[1]);
+        let mid = (from + to) / 2.0;
+        let mut here: Vec<&[f64; 4]> = rim.iter().filter(|r| r[0] < mid && r[1] > mid).collect();
+        here.sort_by(|a, b| deep(a, mid).total_cmp(&deep(b, mid)));
+        if here.len() % 2 == 1 {
+            // A gap in the surface: from the first of it to the last.
+            here = vec![here[0], here[here.len() - 1]];
+        }
+        for two in here.chunks_exact(2) {
+            let new = [deep(two[0], from), deep(two[0], to), deep(two[1], from), deep(two[1], to)];
+            if new[2] - new[0] < SAME && new[3] - new[1] < SAME {
+                continue;
+            }
+            // The one before, if this only carries it on.
+            let last = out.iter_mut().find(|q| {
+                let on = |a: f64, b: f64, x: f64| a + (b - a) * (x - q[0]) / (q[1] - q[0]);
+                q[1] == from
+                    && (q[3] - new[0]).abs() < SAME
+                    && (q[5] - new[2]).abs() < SAME
+                    && (on(q[2], q[3], to) - new[1]).abs() < SAME
+                    && (on(q[4], q[5], to) - new[3]).abs() < SAME
+            });
+            match last {
+                Some(q) => (q[1], q[3], q[5]) = (to, new[1], new[3]),
+                None => out.push([from, to, new[0], new[1], new[2], new[3]]),
+            }
+        }
+    }
+    out
+}
+
 /// Whether faces with these normals leave a line where they meet: each
-/// direction must be met by a partner facing nearly the same way.
-pub(crate) fn is_feature(normals: &[V3]) -> bool {
-    const COS: f64 = 0.94;
+/// direction must be met by a partner facing the same way, or nearly so, with
+/// at least `near` for the cosine of the angle between them.
+pub(crate) fn is_feature(normals: &[V3], near: f64) -> bool {
     let mut used = vec![false; normals.len()];
     for i in 0..normals.len() {
         if used[i] {
@@ -361,7 +521,7 @@ pub(crate) fn is_feature(normals: &[V3]) -> bool {
         used[i] = true;
         let mut count = 1;
         for j in i + 1..normals.len() {
-            if !used[j] && dot(normals[i], normals[j]) > COS {
+            if !used[j] && dot(normals[i], normals[j]) > near {
                 used[j] = true;
                 count += 1;
             }
@@ -373,9 +533,12 @@ pub(crate) fn is_feature(normals: &[V3]) -> bool {
     false
 }
 
+/// Faces at less than 20° to each other leave no line.
+const NEAR: f64 = 0.94;
+
 /// The edges a drawing of `mesh` shows, as pairs of points.
 pub fn feature_edges(mesh: &Tri) -> Vec<[V3; 2]> {
-    drawn_edges(mesh, &|_, normals| is_feature(normals))
+    drawn_edges(mesh, &|_, normals| is_feature(normals, NEAR))
 }
 
 /// The same, where `shows` says so of an edge that several faces meet at.
@@ -444,7 +607,7 @@ fn drawn_edges(mesh: &Tri, shows: &dyn Fn((u32, u32), &[V3]) -> bool) -> Vec<[V3
                 .filter(|p| p.0 < mid && p.1 > mid)
                 .map(|p| p.2)
                 .collect();
-            let feature = !normals.is_empty() && is_feature(&normals);
+            let feature = !normals.is_empty() && is_feature(&normals, NEAR);
             match (feature, open) {
                 (true, None) => open = Some(w[0]),
                 (false, Some(from)) => {
@@ -461,9 +624,26 @@ fn drawn_edges(mesh: &Tri, shows: &dyn Fn((u32, u32), &[V3]) -> bool) -> Vec<[V3
     out
 }
 
-/// Every hole the model cuts, by the entity it is cut in.
+/// How much further than what it goes through a hole is made, in feet.
+const REACH: f64 = 0.1;
+/// Thicker than any door, and than all but the thickest walls.
+const BOX: f64 = 2.0;
+
+/// Which walls have an opening written for what else cuts them.
+fn written(model: &IfcModel) -> Set<(usize, usize)> {
+    model
+        .entities
+        .iter()
+        .filter_map(|e| match e {
+            IfcEntity::WallCutOpening { host, reference_from, .. } => Some((*host, *reference_from)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every hole the model cuts, by the entity it is cut in, but for those that
+/// curtain walls make: see `fronts`.
 pub fn prisms(model: &IfcModel) -> BTreeMap<usize, Vec<Prism>> {
-    const REACH: f64 = 0.1;
     let mut out: BTreeMap<usize, Vec<Prism>> = BTreeMap::new();
     let frame = |index: usize| -> Option<(V3, f64, &str)> {
         match model.entities.get(index)? {
@@ -490,83 +670,129 @@ pub fn prisms(model: &IfcModel) -> BTreeMap<usize, Vec<Prism>> {
             });
         }
     };
+    // How long something is and how thick.
+    let sizes = |b: &Extrusion| (b.width_feet.max(b.depth_feet), b.width_feet.min(b.depth_feet));
+    // Where a wall stands, which way its long side runs, and its sizes.
+    let run = |index: usize| -> Option<(V3, f64, (f64, f64))> {
+        let (o, turn, _) = frame(index)?;
+        match model.entities.get(index)? {
+            IfcEntity::BuildingElement { extrusion: Some(b), .. } => {
+                let aside = if b.depth_feet > b.width_feet { std::f64::consts::FRAC_PI_2 } else { 0.0 };
+                Some((o, turn + aside, sizes(b)))
+            }
+            _ => None,
+        }
+    };
+    // The hole that what stands in a wall, a floor or a roof makes in it.
+    let opening = |index: usize, host: usize| -> Option<Prism> {
+        let Some(IfcEntity::BuildingElement { extrusion: Some(body), .. }) = model.entities.get(index) else {
+            return None;
+        };
+        let ((o, turn, _), (_, host_turn, host_type)) = (frame(index)?, frame(host)?);
+        let cut = model.opening_cuts.get(&index);
+        let in_wall = host_type.starts_with("IFCWALL") || host_type == "IFCCURTAINWALL";
+        let own = sizes(body);
+        let (host_turn, wall) = match run(host) {
+            Some((_, turn, wall)) if in_wall => (turn, wall),
+            _ => (host_turn, (0.0, 0.0)),
+        };
+        if in_wall && cut.is_none() {
+            if own.1 > BOX && wall.1 > BOX && wall.1 * 4.0 > wall.0 {
+                // Boxes round a door and a wall that run at an angle.
+                // Where in the wall's the hole would be, they don't say.
+                return None;
+            }
+            let off = (turn - host_turn).rem_euclid(std::f64::consts::FRAC_PI_2);
+            if off.min(std::f64::consts::FRAC_PI_2 - off) > 0.02 {
+                // The wall runs at an angle to what is known of the
+                // door: the hole goes the wall's way, as wide as the
+                // door is said to be or as its box leaves room for.
+                let (sin, cos) = host_turn.sin_cos();
+                let (wide, high) = model
+                    .filler_sizes
+                    .get(&index)
+                    .map_or((own.1 / (off.sin() + off.cos()), body.height_feet), |s| (s.width_feet, s.height_feet));
+                let half = wide / 2.0;
+                return Some(Prism {
+                    o,
+                    a: [cos, sin, 0.0],
+                    b: [0.0, 0.0, 1.0],
+                    c: [-sin, cos, 0.0],
+                    poly: vec![[-half, 0.0], [half, 0.0], [half, high], [-half, high]],
+                    c0: -wall.1 - REACH,
+                    c1: wall.1 + REACH,
+                });
+            }
+        }
+        let (dx, dy) = cut.map_or((body.width_feet, body.depth_feet), |c| {
+            (c.x_dim_feet, c.y_dim_feet)
+        });
+        let [cx, cy] = cut.map_or([0.0, 0.0], |c| c.centre_feet);
+        let [z0, dz] = cut
+            .and_then(|c| c.z_range_feet)
+            .unwrap_or([0.0, body.height_feet]);
+        let x = [turn.cos(), turn.sin(), 0.0];
+        let y = [-turn.sin(), turn.cos(), 0.0];
+        let z = [0.0, 0.0, 1.0];
+        let box2 = |c: f64, d: f64, lo: f64, hi: f64| {
+            vec![
+                [c - d / 2.0, lo],
+                [c + d / 2.0, lo],
+                [c + d / 2.0, hi],
+                [c - d / 2.0, hi],
+            ]
+        };
+        Some(if in_wall {
+            let across = [-host_turn.sin(), host_turn.cos(), 0.0];
+            // The wall is cut through its thickness.
+            let thin_y = match cut {
+                Some(c) => c.y_dim_feet <= c.x_dim_feet,
+                None => dot(across, y).abs() >= dot(across, x).abs(),
+            };
+            if thin_y {
+                Prism {
+                    o,
+                    a: x,
+                    b: z,
+                    c: y,
+                    poly: box2(cx, dx, z0, z0 + dz),
+                    c0: cy - dy / 2.0 - wall.1 - REACH,
+                    c1: cy + dy / 2.0 + wall.1 + REACH,
+                }
+            } else {
+                Prism {
+                    o,
+                    a: y,
+                    b: z,
+                    c: x,
+                    poly: box2(cy, dy, z0, z0 + dz),
+                    c0: cx - dx / 2.0 - wall.1 - REACH,
+                    c1: cx + dx / 2.0 + wall.1 + REACH,
+                }
+            }
+        } else {
+            Prism {
+                o,
+                a: x,
+                b: y,
+                c: z,
+                poly: vec![
+                    [cx - dx / 2.0, cy - dy / 2.0],
+                    [cx + dx / 2.0, cy - dy / 2.0],
+                    [cx + dx / 2.0, cy + dy / 2.0],
+                    [cx - dx / 2.0, cy + dy / 2.0],
+                ],
+                c0: z0 - 2.0,
+                c1: z0 + dz + 2.0,
+            }
+        })
+    };
     for (index, entity) in model.entities.iter().enumerate() {
         match entity {
-            IfcEntity::BuildingElement {
-                host_element_index: Some(host),
-                extrusion: Some(body),
-                ..
-            } => {
-                let (Some((o, turn, _)), Some((_, host_turn, host_type))) =
-                    (frame(index), frame(*host))
-                else {
-                    continue;
-                };
-                let cut = model.opening_cuts.get(&index);
-                let (dx, dy) = cut.map_or((body.width_feet, body.depth_feet), |c| {
-                    (c.x_dim_feet, c.y_dim_feet)
-                });
-                let [cx, cy] = cut.map_or([0.0, 0.0], |c| c.centre_feet);
-                let [z0, dz] = cut
-                    .and_then(|c| c.z_range_feet)
-                    .unwrap_or([0.0, body.height_feet]);
-                let x = [turn.cos(), turn.sin(), 0.0];
-                let y = [-turn.sin(), turn.cos(), 0.0];
-                let z = [0.0, 0.0, 1.0];
-                let box2 = |c: f64, d: f64, lo: f64, hi: f64| {
-                    vec![
-                        [c - d / 2.0, lo],
-                        [c + d / 2.0, lo],
-                        [c + d / 2.0, hi],
-                        [c - d / 2.0, hi],
-                    ]
-                };
-                let prism = if host_type.starts_with("IFCWALL") || host_type == "IFCCURTAINWALL" {
-                    let across = [-host_turn.sin(), host_turn.cos(), 0.0];
-                    // The host's own long side decides, so a wall recorded
-                    // along its Y axis is still cut through its thickness.
-                    let thin_y = match cut {
-                        Some(c) => c.y_dim_feet <= c.x_dim_feet,
-                        None => dot(across, y).abs() >= dot(across, x).abs(),
-                    };
-                    if thin_y {
-                        Prism {
-                            o,
-                            a: x,
-                            b: z,
-                            c: y,
-                            poly: box2(cx, dx, z0, z0 + dz),
-                            c0: cy - dy / 2.0 - REACH,
-                            c1: cy + dy / 2.0 + REACH,
-                        }
-                    } else {
-                        Prism {
-                            o,
-                            a: y,
-                            b: z,
-                            c: x,
-                            poly: box2(cy, dy, z0, z0 + dz),
-                            c0: cx - dx / 2.0 - REACH,
-                            c1: cx + dx / 2.0 + REACH,
-                        }
-                    }
-                } else {
-                    Prism {
-                        o,
-                        a: x,
-                        b: y,
-                        c: z,
-                        poly: vec![
-                            [cx - dx / 2.0, cy - dy / 2.0],
-                            [cx + dx / 2.0, cy - dy / 2.0],
-                            [cx + dx / 2.0, cy + dy / 2.0],
-                            [cx - dx / 2.0, cy + dy / 2.0],
-                        ],
-                        c0: z0 - 2.0,
-                        c1: z0 + dz + 2.0,
-                    }
-                };
-                add(*host, prism);
+            IfcEntity::BuildingElement { host_element_index: Some(host), .. } => {
+                if let Some(prism) = opening(index, *host) {
+                    add(*host, prism);
+                }
             }
             IfcEntity::VoidOpening {
                 host,
@@ -632,6 +858,101 @@ pub fn prisms(model: &IfcModel) -> BTreeMap<usize, Vec<Prism>> {
             }
             _ => {}
         }
+    }
+    // A door or window may go through the wall next to its own as well.
+    let done = written(model);
+    for &(wall, index) in &model.wall_cutters {
+        if done.contains(&(wall, index)) || frame(index).is_none_or(|f| f.2 == "IFCCURTAINWALL") {
+            continue;
+        }
+        let own = match model.entities.get(index) {
+            Some(IfcEntity::BuildingElement { host_element_index: Some(own), .. }) => *own,
+            _ => wall,
+        };
+        let (Some(prism), Some((at, along, (_, thick)))) = (opening(index, own), run(wall)) else {
+            continue;
+        };
+        // Of one that runs across its own it only meets the end, if that.
+        if dot([along.cos(), along.sin(), 0.0], prism.c).abs() > 0.1 {
+            continue;
+        }
+        let mid = dot(sub(at, prism.o), prism.c);
+        add(
+            wall,
+            Prism {
+                c0: prism.c0.min(mid - thick - REACH),
+                c1: prism.c1.max(mid + thick + REACH),
+                ..prism
+            },
+        );
+    }
+    out
+}
+
+/// The hole each curtain wall makes in a wall it is set into, by the wall:
+/// as far as its panels, mullions and doors reach. `points` says where the
+/// corners of an entity are, in feet.
+pub fn fronts(model: &IfcModel, points: &dyn Fn(usize) -> Vec<V3>) -> BTreeMap<usize, Vec<Prism>> {
+    /// Thicker than most walls whose own thickness isn't known.
+    const WALL: f64 = 3.0;
+    let mut out: BTreeMap<usize, Vec<Prism>> = BTreeMap::new();
+    let element = |index: usize| match model.entities.get(index) {
+        Some(IfcEntity::BuildingElement { ifc_type, location_feet, rotation_radians, extrusion, .. }) => {
+            let turn = rotation_radians.filter(|r| r.is_finite()).unwrap_or(0.0);
+            Some((ifc_type.as_str(), location_feet.unwrap_or([0.0; 3]), turn, extrusion.as_ref()))
+        }
+        _ => None,
+    };
+    let mut parts: Map<usize, Vec<usize>> = Map::default();
+    for entity in &model.entities {
+        if let IfcEntity::Aggregate { whole, parts: of } = entity {
+            parts.entry(*whole).or_default().extend(of);
+        }
+    }
+    let done = written(model);
+    for &(wall, front) in &model.wall_cutters {
+        let (Some((_, o, turn, body)), Some(("IFCCURTAINWALL", ..))) = (element(wall), element(front)) else {
+            continue;
+        };
+        if done.contains(&(wall, front)) {
+            continue;
+        }
+        let whole: Vec<usize> = std::iter::once(front).chain(parts.get(&front).into_iter().flatten().copied()).collect();
+        let at: Vec<V3> = whole.iter().flat_map(|&part| points(part)).map(|p| sub(p, o)).collect();
+        if at.is_empty() {
+            continue;
+        }
+        // Along the wall, or the way its parts run if that fits it better: how
+        // far it reaches that way, up and across.
+        let mut best: Option<(V3, V3, [[f64; 2]; 3])> = None;
+        for turn in std::iter::once(turn).chain(whole.iter().filter_map(|&part| Some(element(part)?.2))) {
+            let (sin, cos) = turn.sin_cos();
+            for (a, c) in [([cos, sin, 0.0], [-sin, cos, 0.0]), ([-sin, cos, 0.0], [-cos, -sin, 0.0])] {
+                let reach = [a, [0.0, 0.0, 1.0], c].map(|way| {
+                    at.iter().map(|&p| dot(p, way)).fold([f64::INFINITY, f64::NEG_INFINITY], |r, x| [r[0].min(x), r[1].max(x)])
+                });
+                let thick = reach[2][1] - reach[2][0];
+                if best.as_ref().is_none_or(|b| thick < (b.2[2][1] - b.2[2][0]) * 0.95) {
+                    best = Some((a, c, reach));
+                }
+            }
+        }
+        let Some((a, c, [along, up, across])) = best else {
+            continue;
+        };
+        if across[1] - across[0] > BOX {
+            continue;
+        }
+        let deep = body.map_or(WALL, |b| b.width_feet.min(b.depth_feet).min(WALL)) + REACH;
+        out.entry(wall).or_default().push(Prism {
+            o,
+            a,
+            b: [0.0, 0.0, 1.0],
+            c,
+            poly: vec![[along[0], up[0]], [along[1], up[0]], [along[1], up[1]], [along[0], up[1]]],
+            c0: across[0] - deep,
+            c1: across[1] + deep,
+        });
     }
     out
 }
@@ -829,6 +1150,74 @@ fn mark(faces: &[(usize, [u32; 3])]) -> u64 {
     })
 }
 
+/// Which way the surface looks at each corner of each face, or nothing where it
+/// is flat. `corners` are numbered so that faces share those no line parts.
+fn looks(points: &[V3], tris: &[(usize, [u32; 3])], corners: &[[u32; 3]]) -> Vec<[Option<V3>; 3]> {
+    /// The faces at a corner: which way the first looks, all of them together,
+    /// and how far any looks from the first.
+    #[derive(Clone, Copy, Default)]
+    struct Look {
+        first: V3,
+        sum: V3,
+        least: f64,
+    }
+    // What is left of a rounded edge does not turn the sides next to it.
+    const LIKE: f64 = 0.5;
+    let count = corners.iter().flatten().max().map_or(0, |&c| c as usize + 1);
+    let mut looks = vec![Look { least: 1.0, ..Look::default() }; count];
+    // Which way each face looks and how much it counts at each of its corners:
+    // by the angle it fills there, however it is cut up, and by its size, so
+    // that a flat side stays flat beside its rounded edge.
+    let faces: Vec<Option<(V3, [f64; 3])>> = tris
+        .iter()
+        .map(|(_, t)| {
+            let p = t.map(|i| points[i as usize]);
+            let across = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+            let n = unit(across)?;
+            let size = dot(across, across).sqrt();
+            let angle = |k: usize| -> Option<f64> {
+                let (a, b) = (unit(sub(p[(k + 1) % 3], p[k]))?, unit(sub(p[(k + 2) % 3], p[k]))?);
+                Some(dot(a, b).clamp(-1.0, 1.0).acos())
+            };
+            Some((n, [angle(0)? * size, angle(1)? * size, angle(2)? * size]))
+        })
+        .collect();
+    let add = |sum: V3, n: V3, much: f64| std::array::from_fn(|i| sum[i] + n[i] * much);
+    for (face, own) in faces.iter().zip(corners) {
+        let Some((n, much)) = face else { continue };
+        for k in 0..3 {
+            let look = &mut looks[own[k] as usize];
+            if look.first == [0.0; 3] {
+                look.first = *n;
+            }
+            look.least = look.least.min(dot(look.first, *n));
+            look.sum = add(look.sum, *n, much[k]);
+        }
+    }
+    // Where some may look away from others, each goes by those like it.
+    let mut mixed: Map<u32, Vec<(V3, f64)>> = Map::default();
+    for (face, own) in faces.iter().zip(corners) {
+        let Some((n, much)) = face else { continue };
+        for k in 0..3 {
+            if looks[own[k] as usize].least < 0.87 {
+                mixed.entry(own[k]).or_default().push((*n, much[k]));
+            }
+        }
+    }
+    let at = |n: V3, c: u32| {
+        let look = &looks[c as usize];
+        match mixed.get(&c) {
+            Some(all) => unit(all.iter().filter(|o| dot(o.0, n) > LIKE).fold([0.0; 3], |sum, o| add(sum, o.0, o.1))),
+            None => unit(look.sum).filter(|_| look.least < 0.9999),
+        }
+    };
+    let own = |(face, own): (&Option<(V3, [f64; 3])>, &[u32; 3])| match face {
+        Some((n, _)) => own.map(|c| at(*n, c)),
+        None => [None; 3],
+    };
+    faces.iter().zip(corners).map(own).collect()
+}
+
 /// How many faces a body may have before it is looked at for ones to leave out.
 const PLENTY: usize = 300;
 
@@ -875,43 +1264,17 @@ fn shaped(
                 t.map(|i| read[key.iter().position(|&k| k == i).unwrap_or(0)])
             })
             .collect();
-        shown = lines(&points, &tris, &corners, modelled);
+        shown = lines(&points, &tris, &corners, if modelled { Corners::Refined } else { Corners::Loose });
         if tris.len() > PLENTY {
             settle(&mut points, &mut tris, &mut shown, PLENTY);
+            folds(&points, &tris, &mut shown);
+            trim(&points, &tris, &mut shown);
             closed &= closes(&points, &tris);
         }
     }
     // Which way the surface looks at each corner that no line parts it at.
     let corners = if whole { parted(points.len(), &tris, &shown) } else { Vec::new() };
-    #[derive(Clone, Default)]
-    struct Look {
-        first: V3,
-        sum: V3,
-        bent: bool,
-    }
-    let count = corners.iter().flatten().max().map_or(0, |&c| c as usize + 1);
-    let mut looks: Vec<Look> = vec![Look::default(); count];
-    for ((_, t), own) in tris.iter().zip(&corners) {
-        let p = t.map(|i| points[i as usize]);
-        let across = cross(sub(p[1], p[0]), sub(p[2], p[0]));
-        let Some(n) = unit(across) else {
-            continue;
-        };
-        let size = dot(across, across).sqrt();
-        for k in 0..3 {
-            // Each face counts by the angle it fills, however it is cut up, and
-            // by its size: a flat side stays flat beside its rounded edge.
-            let sides = (unit(sub(p[(k + 1) % 3], p[k])), unit(sub(p[(k + 2) % 3], p[k])));
-            let (Some(a), Some(b)) = sides else { continue };
-            let angle = dot(a, b).clamp(-1.0, 1.0).acos();
-            let look = &mut looks[own[k] as usize];
-            if look.first == [0.0; 3] {
-                look.first = n;
-            }
-            look.bent |= dot(look.first, n) < 0.9999;
-            look.sum = std::array::from_fn(|i| look.sum[i] + n[i] * angle * size);
-        }
-    }
+    let looks = looks(&points, &tris, &corners);
     let bodies = (0..pieces)
         .map(|piece| {
             let mine = || tris.iter().enumerate().filter(move |(_, t)| t.0 == piece);
@@ -937,14 +1300,14 @@ fn shaped(
             // A point where a curved surface ends is there for that and for
             // what it ends at.
             let mut ways = vec![[0.0; 3]; tri.v.len()];
-            let mut bent: Map<u32, u32> = Map::default();
+            let mut bent: Map<(u32, [i32; 3]), u32> = Map::default();
             for (at, (k, (_, t))) in mine().enumerate() {
                 for c in 0..3 {
-                    let look = &looks[corners[k][c] as usize];
-                    let Some(n) = look.bent.then(|| unit(look.sum)).flatten() else {
+                    let Some(n) = looks[k][c] else {
                         continue;
                     };
-                    tri.t[at][c] = *bent.entry(corners[k][c]).or_insert_with(|| {
+                    let near = n.map(|c| (c * 200.0).round() as i32);
+                    tri.t[at][c] = *bent.entry((corners[k][c], near)).or_insert_with(|| {
                         tri.v.push(points[t[c] as usize]);
                         ways.push(n);
                         (tri.v.len() - 1) as u32
@@ -970,11 +1333,79 @@ fn shaped(
     (bodies, closed)
 }
 
+/// A mesh's points as the file has them and its faces, by the piece they
+/// belong to.
+fn raw(doc: &GltfDocument, bin: &[u8], mesh: usize) -> (Vec<[f32; 3]>, Vec<(usize, [u32; 3])>) {
+    let f32_at = |at: usize| f32::from_le_bytes([bin[at], bin[at + 1], bin[at + 2], bin[at + 3]]);
+    let mut read: Vec<[f32; 3]> = Vec::new();
+    let mut faces: Vec<(usize, [u32; 3])> = Vec::new();
+    let mut firsts: Vec<(usize, u32)> = Vec::new();
+    for (piece, prim) in doc.meshes[mesh].primitives.iter().enumerate() {
+        let (Some(&at), Some(ia)) = (prim.attributes.get("POSITION"), prim.indices) else {
+            continue;
+        };
+        let (pa, ia) = (&doc.accessors[at], &doc.accessors[ia]);
+        // Its pieces mostly pick from one list of points.
+        let first = firsts.iter().find(|f| f.0 == at).map(|f| f.1).unwrap_or_else(|| {
+            let base = doc.buffer_views[pa.buffer_view].byte_offset + pa.byte_offset;
+            firsts.push((at, read.len() as u32));
+            read.extend((0..pa.count).map(|i| [0, 4, 8].map(|k| f32_at(base + i * 12 + k))));
+            firsts[firsts.len() - 1].1
+        });
+        let at = doc.buffer_views[ia.buffer_view].byte_offset + ia.byte_offset;
+        let index = |i: usize| -> u32 {
+            match ia.component_type {
+                5123 => u32::from(u16::from_le_bytes([bin[at + i * 2], bin[at + i * 2 + 1]])),
+                _ => u32::from_le_bytes([bin[at + i * 4], bin[at + i * 4 + 1], bin[at + i * 4 + 2], bin[at + i * 4 + 3]]),
+            }
+        };
+        faces.extend(
+            (0..ia.count / 3)
+                .map(|t| [index(t * 3), index(t * 3 + 1), index(t * 3 + 2)])
+                .filter(|t| t.iter().all(|&i| (i as usize) < pa.count))
+                .map(|t| (piece, t.map(|i| first + i))),
+        );
+    }
+    (read, faces)
+}
+
+/// Where the points of a mesh stand when it is put at `at`.
+fn stand(doc: &GltfDocument, mesh: usize, m: [f32; 16], at: V3) -> impl Fn(V3) -> V3 {
+    // The shared cube stands half its height above its placement; its matrix
+    // says so, and only it has a scale.
+    let cube = doc.meshes[mesh].primitives.iter().any(|p| p.attributes.get("POSITION") == Some(&0));
+    let lift = if cube { f64::from(m[10]) * 0.5 } else { 0.0 };
+    move |p: V3| {
+        let r = |row: usize| f64::from(m[row]) * p[0] + f64::from(m[4 + row]) * p[1] + f64::from(m[8 + row]) * p[2];
+        [r(0) + at[0], r(1) + at[1], r(2) + at[2] + lift]
+    }
+}
+
 /// Bodies of every element. A model far from its origin is moved near it, so
 /// 32-bit positions stay exact.
 pub fn build(model: &IfcModel, step: &mut dyn FnMut(usize, usize)) -> Meshes {
     let (doc, bin) = build_gltf(model);
     let cuts = prisms(model);
+    let mut nodes: Map<usize, Vec<usize>> = Map::default();
+    if !model.wall_cutters.is_empty() {
+        for (at, node) in doc.nodes.iter().enumerate() {
+            if let Some(extras) = &node.extras {
+                nodes.entry(extras.entity_index).or_default().push(at);
+            }
+        }
+    }
+    let fronts = fronts(model, &|entity| {
+        let Some(IfcEntity::BuildingElement { location_feet, .. }) = model.entities.get(entity) else {
+            return Vec::new();
+        };
+        let parts = nodes.get(&entity).into_iter().flatten().filter_map(|&at| Some((doc.nodes[at].mesh?, doc.nodes[at].matrix?)));
+        parts
+            .flat_map(|(mesh, m)| {
+                let place = stand(&doc, mesh, m, location_feet.unwrap_or([0.0; 3]));
+                raw(&doc, &bin, mesh).0.into_iter().map(move |p| place(p.map(f64::from)))
+            })
+            .collect()
+    });
     let mut out = Meshes::default();
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
@@ -998,7 +1429,6 @@ pub fn build(model: &IfcModel, step: &mut dyn FnMut(usize, usize)) -> Meshes {
             out.shift[k] = -mid.round();
         }
     }
-    let f32_at = |at: usize| f32::from_le_bytes([bin[at], bin[at + 1], bin[at + 2], bin[at + 3]]);
     out.materials = doc
         .materials
         .iter()
@@ -1017,88 +1447,52 @@ pub fn build(model: &IfcModel, step: &mut dyn FnMut(usize, usize)) -> Meshes {
         else {
             continue;
         };
-        let Some(IfcEntity::BuildingElement { location_feet, property_set, .. }) =
+        let Some(IfcEntity::BuildingElement { ifc_type, location_feet, property_set, .. }) =
             model.entities.get(extras.entity_index)
         else {
             continue;
         };
-        let origin = location_feet.unwrap_or([0.0; 3]);
         let prims = &doc.meshes[mesh].primitives;
-        // Each piece's points as the file has them, and its faces.
-        let mut read: Vec<[f32; 3]> = Vec::new();
-        let mut faces: Vec<(usize, [u32; 3])> = Vec::new();
-        let mut firsts: Vec<(usize, u32)> = Vec::new();
-        for (piece, prim) in prims.iter().enumerate() {
-            let (Some(&at), Some(ia)) = (prim.attributes.get("POSITION"), prim.indices) else {
-                continue;
-            };
-            let (pa, ia) = (&doc.accessors[at], &doc.accessors[ia]);
-            // Its pieces mostly pick from one list of points.
-            let first = firsts.iter().find(|f| f.0 == at).map(|f| f.1).unwrap_or_else(|| {
-                let base = doc.buffer_views[pa.buffer_view].byte_offset + pa.byte_offset;
-                firsts.push((at, read.len() as u32));
-                read.extend((0..pa.count).map(|i| [0, 4, 8].map(|k| f32_at(base + i * 12 + k))));
-                firsts[firsts.len() - 1].1
-            });
-            let at = doc.buffer_views[ia.buffer_view].byte_offset + ia.byte_offset;
-            let index = |i: usize| -> u32 {
-                match ia.component_type {
-                    5123 => u32::from(u16::from_le_bytes([bin[at + i * 2], bin[at + i * 2 + 1]])),
-                    _ => u32::from_le_bytes([
-                        bin[at + i * 4],
-                        bin[at + i * 4 + 1],
-                        bin[at + i * 4 + 2],
-                        bin[at + i * 4 + 3],
-                    ]),
-                }
-            };
-            faces.extend(
-                (0..ia.count / 3)
-                    .map(|t| [index(t * 3), index(t * 3 + 1), index(t * 3 + 2)])
-                    .filter(|t| t.iter().all(|&i| (i as usize) < pa.count))
-                    .map(|t| (piece, t.map(|i| first + i))),
-            );
-        }
-        // The shared cube stands half its height above its placement; its
-        // matrix says so, and only it has a scale.
-        let cube = prims.iter().any(|p| p.attributes.get("POSITION") == Some(&0));
-        let lift = if cube { f64::from(m[10]) * 0.5 } else { 0.0 };
-        let place = |p: V3| -> V3 {
-            let r = |row: usize| {
-                f64::from(m[row]) * p[0] + f64::from(m[4 + row]) * p[1] + f64::from(m[8 + row]) * p[2]
-            };
-            [
-                r(0) + origin[0] + out.shift[0],
-                r(1) + origin[1] + out.shift[1],
-                r(2) + origin[2] + out.shift[2] + lift,
-            ]
+        let (read, faces) = raw(&doc, &bin, mesh);
+        let place = stand(&doc, mesh, m, add(location_feet.unwrap_or([0.0; 3]), out.shift));
+        // Whether this is the shape Revit drew it with, and all of that.
+        let modelled = |all: bool| {
+            property_set.as_ref().is_some_and(|set| {
+                set.properties.iter().any(|p| {
+                    p.name == "BodySource"
+                        && matches!(&p.value, PropertyValue::Text(t) if if all { t == "saved_graphics_mesh" } else { t.starts_with("saved_graphics") })
+                })
+            })
         };
-        let (bodies, closed): (Vec<Body>, bool) = match cuts.get(&extras.entity_index) {
-            Some(prisms) => {
+        // What cuts it: what stands in it, and what else is set into it. Revit
+        // drew a wall with its openings.
+        let moved = |prism: &Prism| Prism { o: add(prism.o, out.shift), ..prism.clone() };
+        let done = ifc_type.starts_with("IFCWALL") && modelled(true);
+        let mut holes: Vec<Prism> = cuts.get(&extras.entity_index).into_iter().flatten().filter(|_| !done).map(moved).collect();
+        if let Some(fronts) = fronts.get(&extras.entity_index).filter(|_| !done) {
+            let solid = Tri { v: read.iter().map(|p| place(p.map(f64::from))).collect(), t: faces.iter().map(|f| f.1).collect() };
+            holes.extend(fronts.iter().filter_map(|prism| moved(prism).set_into(&solid)));
+        }
+        let (bodies, closed): (Vec<Body>, bool) = match holes.is_empty() {
+            false => {
                 let (bodies, closed) = shaped(prims.len(), &read, &faces, false, false, &place);
-                let bodies = bodies.into_iter().map(|Body { mut tri, .. }| {
-                    for prism in prisms {
-                        let mut prism = prism.clone();
-                        for k in 0..3 {
-                            prism.o[k] += out.shift[k];
-                        }
-                        tri = subtract(&tri, &prism);
-                    }
-                    Body { looks: vec![[0.0; 3]; tri.v.len()], edges: feature_edges(&tri), tri }
-                });
+                let pieces: Vec<Tri> = bodies.into_iter().map(|b| b.tri).collect();
+                let whole: Vec<&Tri> = pieces.iter().collect();
+                let holes: Vec<Prism> = holes.iter().filter_map(|prism| prism.through(&whole)).collect();
+                let left: Vec<Tri> = pieces
+                    .iter()
+                    .map(|piece| holes.iter().fold(None, |tri: Option<Tri>, hole| Some(subtract(tri.as_ref().unwrap_or(piece), hole))).unwrap_or_else(|| piece.clone()))
+                    .collect();
+                // Something must be left of it, or it wouldn't be there.
+                let shown = if left.iter().all(|tri| tri.t.is_empty()) { pieces } else { left };
+                let bodies = shown.into_iter().map(|tri| Body { looks: vec![[0.0; 3]; tri.v.len()], edges: feature_edges(&tri), tri });
                 (bodies.collect(), closed)
             }
-            None => {
+            true => {
                 let same = shapes.entry(mark(&faces)).or_default();
                 let found = same.iter().find_map(|s| Some((s.clone(), Laid::between(&s.read, &read, s.three)?)));
                 let (shape, laid) = found.unwrap_or_else(|| {
-                    let modelled = property_set.as_ref().is_some_and(|set| {
-                        set.properties.iter().any(|p| {
-                            p.name == "BodySource"
-                                && matches!(&p.value, PropertyValue::Text(t) if t.starts_with("saved_graphics"))
-                        })
-                    });
-                    let (bodies, closed) = shaped(prims.len(), &read, &faces, true, modelled, &|p| p);
+                    let (bodies, closed) = shaped(prims.len(), &read, &faces, true, modelled(false), &|p| p);
                     let shape = Rc::new(Shape { three: three(&read), read, bodies, closed });
                     same.push(shape.clone());
                     (shape, Laid::default())

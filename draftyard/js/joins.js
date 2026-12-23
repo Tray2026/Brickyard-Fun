@@ -135,14 +135,23 @@ export function neighbours(feet, ids = feet.keys()) {
   return out;
 }
 
-/** The parts of segment pq that no neighbouring footprint covers. */
+/**
+ * The parts of segment pq that no neighbouring footprint covers. That is one convex ring, or for a wall from a file
+ * the triangles of it (tris) and the lines round it (lines: x, y, z of both ends). Triangles have sharp tips, where
+ * any allowance would reach far out, so what runs along the edge of those is found by the lines.
+ */
 export function visible(p, q, near) {
-  const spans = [];
-  for (const f of near) {
-    const s = clipConvex(p, q, f.ring, 0.0006);
-    if (s) spans.push(s);
+  const spans = [], l = dist(p, q), u = sub(q, p), add = s => { if (s) spans.push(s); };
+  for (const { ring, tris, lines } of near) {
+    if (ring) { add(clipConvex(p, q, ring, 0.0006)); continue; }
+    for (const t of tris) add(clipConvex(p, q, t));
+    for (let i = 0; i < lines.length; i += 6) {
+      const a = [lines[i] - p[0], lines[i + 1] - p[1]], b = [lines[i + 3] - p[0], lines[i + 4] - p[1]];
+      if (Math.abs(cross(u, a)) > l * 0.0006 || Math.abs(cross(u, b)) > l * 0.0006) continue;
+      const s = dot(a, u) / (l * l), t = dot(b, u) / (l * l), k0 = Math.max(0, Math.min(s, t)), k1 = Math.min(1, Math.max(s, t));
+      if (k0 < k1) spans.push([k0, k1]);
+    }
   }
   if (!spans.length) return [[p, q]];
-  const l = dist(p, q);
   return gaps(spans).filter(([a, b]) => (b - a) * l > 0.0015).map(([a, b]) => [lerp(p, q, a), lerp(p, q, b)]);
 }

@@ -3,7 +3,7 @@
 //! which way is out. Volumes, and the solid fill where a view cuts through
 //! something, need one face each, looking outward.
 
-use crate::mesh::{Map, V3, cross, dot, sub, unit};
+use crate::mesh::{Map, Set, V3, cross, dot, sub, unit};
 use std::collections::VecDeque;
 use std::f64::consts::TAU;
 
@@ -25,8 +25,8 @@ fn size(v: &[V3], t: Face) -> f64 {
 /// as a solid does and a sheet doesn't.
 pub fn outward(v: &[V3], tris: &mut Vec<(usize, Face)>) -> bool {
     if !halve(tris) {
-        // Wound on purpose. The reader's own solids are, and they close.
-        return true;
+        // Wound on purpose, as the reader's own solids are.
+        return closes(v, tris);
     }
     let shells = joined(v, tris);
     let probe = shells.len() * tris.len() < 3_000_000;
@@ -53,7 +53,7 @@ pub fn closes(v: &[V3], tris: &[(usize, Face)]) -> bool {
 
 /// Keep one of each pair of faces. False, and nothing changed, if they don't
 /// all come in pairs. One there twice over is where two solids touch, so each
-/// solid keeps its own.
+/// solid keeps its own, unless it is one solid that is there twice.
 fn halve(tris: &mut Vec<(usize, Face)>) -> bool {
     let twin = |t: Face| {
         let mut s = t;
@@ -86,6 +86,11 @@ fn halve(tris: &mut Vec<(usize, Face)>) -> bool {
     if tris.is_empty() || places.values().any(|p| p.turns[0] != p.turns[1]) {
         return false;
     }
+    for t in copies(places.iter().map(|(t, p)| (*t, p.turns[0] % 2 == 0))) {
+        if let Some(place) = places.get_mut(&t) {
+            place.second = true;
+        }
+    }
     tris.retain(|&(piece, t)| {
         let (key, even) = twin(t);
         let Some(place) = places.get_mut(&key) else {
@@ -104,6 +109,35 @@ fn halve(tris: &mut Vec<(usize, Face)>) -> bool {
         }
     });
     true
+}
+
+/// The faces of solids that are there twice, in the same place. `all` says of
+/// each face whether it is there twice over. So are all the faces around it
+/// then, and around those, while two solids that touch have others beside.
+fn copies(all: impl Iterator<Item = (Face, bool)>) -> Vec<Face> {
+    let (twice, once): (Vec<_>, Vec<_>) = all.partition(|t| t.1);
+    if twice.is_empty() {
+        return Vec::new();
+    }
+    let mut edges: Map<(u32, u32), Vec<Face>> = Map::default();
+    for (t, _) in twice.iter().chain(&once) {
+        for (i, j) in sides(*t) {
+            edges.entry((i.min(j), i.max(j))).or_default().push(*t);
+        }
+    }
+    let mut next: Vec<Face> = once.into_iter().map(|t| t.0).collect();
+    let mut beside: Set<Face> = next.iter().copied().collect();
+    while let Some(t) = next.pop() {
+        for (i, j) in sides(t) {
+            // Whoever comes to an edge first sees to all the faces there.
+            for o in edges.remove(&(i.min(j), i.max(j))).unwrap_or_default() {
+                if beside.insert(o) {
+                    next.push(o);
+                }
+            }
+        }
+    }
+    twice.into_iter().map(|t| t.0).filter(|t| !beside.contains(t)).collect()
 }
 
 /// The shells the faces make, each a list of places in `tris`. Between one face

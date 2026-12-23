@@ -24,7 +24,8 @@ export class Doc {
   get units() { return this.project.units || 'mm'; }
   z(level) { return this.els.get(level)?.z || 0; }
   levels() { return this.of('level').sort((a, b) => a.z - b.z || a.id - b.id); }
-  types(of) { return this.of('type').filter(t => t.of === of); }
+  /** The types to choose from. Those marked fixed only name shapes from a file: nothing can be drawn with one. */
+  types(of) { return this.of('type').filter(t => t.of === of && !t.fixed); }
   typeOf(e) { return this.els.get(e.type) || {}; }
 
   put(id, el) {

@@ -62,9 +62,56 @@
  /// Inflate every GZIP chunk in `data`, concatenating the outputs,
  /// with bounded per-chunk + aggregate output sizes.
  ///
+--- a/src/ifc/from_decoded.rs
++++ b/src/ifc/from_decoded.rs
+@@ -367,6 +367,7 @@
+         storey_properties: Default::default(),
+         filler_sizes: Default::default(),
+         wall_cut_openings_left_out: Default::default(),
++        wall_cutters: Vec::new(),
+         wall_end_reads_unmarked: Default::default(),
+         wall_profile_height_checks: Default::default(),
+         port_joins_left_out: Default::default(),
 --- a/src/ifc/gltf.rs
 +++ b/src/ifc/gltf.rs
-@@ -1013,7 +1013,7 @@
+@@ -829,33 +829,11 @@
+                         })
+                         .collect()
+                 };
+-                // One node per run, as a layered element is drawn (RE-53), each
+-                // carrying the element's identity: the viewer picks and hides an
+-                // element by the node a mesh hangs on.
+-                let mut primitives = primitives.into_iter();
+-                let first = primitives.next();
+-                for primitive in primitives {
+-                    let mesh_idx = doc.meshes.len();
+-                    doc.meshes.push(Mesh {
+-                        primitives: vec![primitive],
+-                        name: Some(name.clone()),
+-                    });
+-                    let node_idx = doc.nodes.len();
+-                    doc.nodes.push(Node {
+-                        name: Some(name.clone()),
+-                        mesh: Some(mesh_idx),
+-                        matrix: Some(matrix),
+-                        children: Vec::new(),
+-                        extras: Some(NodeExtras {
+-                            entity_index,
+-                            ifc_type: ifc_type.clone(),
+-                        }),
+-                    });
+-                    scene_nodes.push(node_idx);
+-                }
++                // All runs on one node: a wall is one solid whose faces differ in
++                // material, and only closes with all of them.
+                 let mesh_idx = doc.meshes.len();
+                 doc.meshes.push(Mesh {
+-                    primitives: first.into_iter().collect(),
++                    primitives,
+                     name: Some(name.clone()),
+                 });
+                 (Some(mesh_idx), Some(matrix))
+@@ -1013,7 +991,7 @@
  /// name (each part's triangles and material,
  /// [`super::IfcModel::part_materials`]), and return the spans. Empty, and
  /// `mesh` left as it was, when the runs do not cover its triangles exactly or
@@ -73,7 +120,7 @@
  fn order_by_material(mesh: &mut body_geometry::Mesh, runs: &[super::PartRun]) -> Vec<MaterialRun> {
      let total: usize = runs.iter().map(|run| run.triangles).sum();
      // A face set is drawn two-sided: its triangles, then each again wound the
-@@ -1041,7 +1041,7 @@
+@@ -1041,7 +1019,7 @@
              at += run.triangles;
          }
      }
@@ -82,6 +129,55 @@
          return Vec::new();
      }
      let mut triangles = Vec::with_capacity(total * copies);
+--- a/src/ifc/mod.rs
++++ b/src/ifc/mod.rs
+@@ -254,6 +254,11 @@
+     /// Counted in `exported.wall_cut_openings_left_out`.
+     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+     pub wall_cut_openings_left_out: std::collections::BTreeMap<String, usize>,
++    /// The curtain walls, doors and windows the walls' native records name as
++    /// cutting a wall they are not hosted in, whether or not an opening is
++    /// written for it: the wall and what cuts it, by index into `entities`.
++    #[serde(default, skip_serializing_if = "Vec::is_empty")]
++    pub wall_cutters: Vec<(usize, usize)>,
+     /// The ends of walls with an edited elevation profile whose record joins
+     /// walls there and that were not read, by why, where the faces read do not
+     /// show the end short of or past those walls, so that the wall carries no
+@@ -1373,6 +1378,7 @@
+             storey_properties: Default::default(),
+             filler_sizes: Default::default(),
+             wall_cut_openings_left_out: Default::default(),
++            wall_cutters: Vec::new(),
+             wall_end_reads_unmarked: Default::default(),
+             wall_profile_height_checks: Default::default(),
+             port_joins_left_out: Default::default(),
+@@ -1866,10 +1872,15 @@
+     let early_opening_cuts = policy
+         .include_geometry
+         .then(|| opening_cuts_through_hosts(&entities, &record_handoffs));
++    let mut wall_cutters = Vec::new();
+     let wall_cut_openings_left_out = match &early_opening_cuts {
+-        Some(cuts) => {
+-            wall_cut_openings::attach_wall_cut_openings(rf, &mut entities, cuts, &record_handoffs)
+-        }
++        Some(cuts) => wall_cut_openings::attach_wall_cut_openings(
++            rf,
++            &mut entities,
++            cuts,
++            &record_handoffs,
++            &mut wall_cutters,
++        ),
+         None => Default::default(),
+     };
+ 
+@@ -1953,6 +1964,7 @@
+         storey_properties,
+         filler_sizes,
+         wall_cut_openings_left_out,
++        wall_cutters,
+         wall_end_reads_unmarked,
+         wall_profile_height_checks,
+         port_joins_left_out,
 --- a/src/ifc/saved_meshes.rs
 +++ b/src/ifc/saved_meshes.rs
 @@ -81,6 +81,10 @@
@@ -143,7 +239,7 @@
  ) -> Option<Vec<super::PartRun>> {
      let runs: Vec<super::PartRun> = primitives
          .iter()
-@@ -371,30 +377,129 @@
+@@ -371,30 +377,138 @@
          })
          .filter(|run| run.triangles > 0)
          .collect();
@@ -167,18 +263,27 @@
 +/// axis of the model, 1 for all of it, or `None` where they reach out of it. The
 +/// box comes from the element's own record and not from its graphics, so it
 +/// tells whether those were read rightly. A roof's holds its reference surface
-+/// and not its thickness.
++/// and not its thickness, and a wall's was cut shorter where it meets others.
 +fn share_of_box(entity: &IfcEntity, primitives: &[Primitive]) -> Option<[f64; 3]> {
 +    let IfcEntity::BuildingElement {
 +        ifc_type,
 +        location_feet: Some(origin),
 +        rotation_radians,
 +        extrusion: Some(extrusion),
++        property_set,
 +        ..
 +    } = entity
 +    else {
          return None;
 +    };
++    let trimmed = property_set
++        .iter()
++        .flat_map(|set| &set.properties)
++        .filter_map(|property| match property.value {
++            PropertyValue::LengthFeet(feet) if property.name.starts_with("JoinTrim") => Some(feet),
++            _ => None,
++        })
++        .fold(0.0, f64::max);
 +    let (sin, cos) = rotation_radians.unwrap_or(0.0).sin_cos();
 +    let span = |points: &mut dyn Iterator<Item = [f64; 3]>| {
 +        points.fold(
@@ -201,8 +306,8 @@
 +    }));
 +    let (lo, hi) = span(&mut primitives.iter().flat_map(|p| p.vertices.iter().copied()));
 +    let slack = [
-+        BOX_SLACK_FEET,
-+        BOX_SLACK_FEET,
++        BOX_SLACK_FEET + trimmed,
++        BOX_SLACK_FEET + trimmed,
 +        if ifc_type == "IFCROOF" {
 +            3.0
 +        } else {
@@ -241,7 +346,19 @@
 +    if meshes.primitives.is_empty() || !worth_drawing(&model.entities[index], meshes) {
 +        report.partial += 1;
 +        return Err(reason);
-+    }
+     }
+-    Some(
+-        runs.into_iter()
+-            .map(|run| super::PartRun {
+-                material_index: if clear(&run) {
+-                    run.material_index
+-                } else {
+-                    None
+-                },
+-                ..run
+-            })
+-            .collect(),
+-    )
 +    let IfcEntity::BuildingElement {
 +        location_feet: Some(origin),
 +        rotation_radians,
@@ -270,19 +387,7 @@
 +        if property.name == "BodySource" {
 +            property.value = PropertyValue::Text(source.into());
 +        }
-     }
--    Some(
--        runs.into_iter()
--            .map(|run| super::PartRun {
--                material_index: if clear(&run) {
--                    run.material_index
--                } else {
--                    None
--                },
--                ..run
--            })
--            .collect(),
--    )
++    }
 +    Ok(())
  }
  
@@ -293,7 +398,7 @@
  /// Which bounding-box bodies [`attach_scoped_with_control`] replaces.
  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
  #[non_exhaustive]
-@@ -727,8 +832,11 @@
+@@ -727,8 +841,11 @@
          max_graph_values: limits.max_graph_values.get(),
          max_graph_objects: 1_000_000,
          value_source: Some("saved_graphics"),
@@ -305,7 +410,7 @@
      // RE-387: the volume of each body drawn from a mesh of flat faces.
      let mut volumes: Vec<(usize, f64)> = Vec::new();
      // RE-418, RE-404: each curtain mullion's mesh read as a prism along its own axis.
-@@ -764,7 +872,6 @@
+@@ -764,7 +881,6 @@
      // #2112: each saved part's render style is a material's ElementId; its
      // transparency is that material's, as the model read it by name.
      let style_materials = part_style_materials(rf, model);
@@ -313,7 +418,7 @@
      let mut part_runs: Vec<(usize, Vec<super::PartRun>)> = Vec::new();
      // Each element is taken as it is meshed and its decoded graphs freed with
      // its batch of shared symbols, rather than all held until the last one is
-@@ -791,8 +898,24 @@
+@@ -791,8 +907,24 @@
                  let reason = partial_refusal(&element.meshes)
                      .unwrap_or_else(|| COLLAPSED_RULED_CATEGORY_REFUSAL.into());
                  if let Some(indices) = by_id.get(&element.identity.element_id) {
@@ -340,7 +445,57 @@
                  }
                  if let Some(&index) = hosts.get(&element.identity.element_id) {
                      report.embed_partial += 1;
-@@ -931,8 +1054,16 @@
+@@ -800,7 +932,20 @@
+                 }
+                 return Ok(());
+             }
++            let mut mesh_body: Option<[usize; 1]> = None;
++            // A wall is drawn as Revit drew it, with its openings, its slopes and
++            // the outline it was given, where all else gives the box they are cut from.
++            let mut whole_wall = false;
+             if let Some([index]) = walls.get(&element.identity.element_id).map(Vec::as_slice) {
++                whole_wall = !element.meshes.primitives.is_empty()
++                    && !wall_mesh_partial(&element.meshes)
++                    && (!older
++                        || share_of_box(&model.entities[*index], &element.meshes.primitives)
++                            .is_some());
++                if whole_wall && !by_id.contains_key(&element.identity.element_id) {
++                    report.candidates += 1;
++                    mesh_body = Some([*index]);
++                }
+                 let held = wall_openings.get(index);
+                 let frame = held.map_or(WallFrame { turn: 0.0 }, |held| held.frame);
+                 let boxes: &[OpeningBox] = held.map_or(&[], |held| held.boxes.as_slice());
+@@ -823,7 +968,6 @@
+                     wall_quantities.push((*index, found));
+                 }
+             }
+-            let mut mesh_body: Option<[usize; 1]> = None;
+             if let Some([index]) = beam_lines
+                 .get(&element.identity.element_id)
+                 .map(Vec::as_slice)
+@@ -900,7 +1044,10 @@
+                     covering_areas.push((*index, area));
+                 }
+             }
+-            if let Some(&index) = hosts.get(&element.identity.element_id) {
++            if let Some(&index) = hosts
++                .get(&element.identity.element_id)
++                .filter(|_| !whole_wall)
++            {
+                 raise_embed_host(model, index, &element.meshes, &mut report);
+                 return Ok(());
+             }
+@@ -922,7 +1069,7 @@
+                 return Ok(());
+             };
+             let primitives = &element.meshes.primitives;
+-            let partial = partial_refusal(&element.meshes);
++            let partial = partial_refusal(&element.meshes).filter(|_| !whole_wall);
+             if primitives.is_empty() {
+                 refusals.push((
+                     *index,
+@@ -931,8 +1078,16 @@
                  return Ok(());
              }
              if let Some(partial) = partial {
@@ -359,7 +514,7 @@
                  return Ok(());
              }
              let IfcEntity::BuildingElement {
-@@ -951,14 +1082,7 @@
+@@ -951,14 +1106,7 @@
                  refusals.push((*index, SAVED_MESH_NO_TRIANGLES.to_string()));
                  return Ok(());
              }
@@ -375,6 +530,71 @@
                  part_runs.push((*index, runs));
              }
              let volume = all_faces_flat(primitives)
+--- a/src/ifc/wall_cut_openings.rs
++++ b/src/ifc/wall_cut_openings.rs
+@@ -548,18 +548,21 @@
+ /// left out and counted by its reason in the result. `handoffs` are the
+ /// properties the cutters' parameters name in an opening's set (RE-386), each
+ /// cutter's given to the openings it cuts as an
+-/// [`IfcEntity::CutterOpeningSet`].
++/// [`IfcEntity::CutterOpeningSet`]. `cutters` takes every curtain wall, door
++/// and window the records name in a wall it is not hosted in, written or not.
+ pub(super) fn attach_wall_cut_openings(
+     rf: &mut RevitFile,
+     entities: &mut Vec<IfcEntity>,
+     door_cuts: &BTreeMap<usize, OpeningCut>,
+     handoffs: &BTreeMap<usize, Vec<Property>>,
++    cutters: &mut Vec<(usize, usize)>,
+ ) -> BTreeMap<String, usize> {
+     let mut left_out: BTreeMap<String, usize> = BTreeMap::new();
+     let mut hosts: BTreeMap<u64, Host> = BTreeMap::new();
+     let mut curtains: BTreeMap<u64, usize> = BTreeMap::new();
+     let mut cabinets: BTreeMap<u64, usize> = BTreeMap::new();
+     let mut doors: BTreeMap<u64, usize> = BTreeMap::new();
++    let mut windows: BTreeMap<u64, usize> = BTreeMap::new();
+     let mut walls: BTreeSet<u64> = BTreeSet::new();
+     // Every entity holding each wall's ElementId, so a door's step in a wall
+     // that is not framed (one whose id two entities hold included) can be
+@@ -589,6 +592,8 @@
+             &mut cabinets
+         } else if ifc_type.eq_ignore_ascii_case("IFCDOOR") {
+             &mut doors
++        } else if ifc_type.eq_ignore_ascii_case("IFCWINDOW") {
++            &mut windows
+         } else {
+             if ifc_type.eq_ignore_ascii_case("IFCWALL") {
+                 walls.insert(id);
+@@ -605,6 +610,7 @@
+         curtains.remove(id);
+         cabinets.remove(id);
+         doors.remove(id);
++        windows.remove(id);
+     }
+     if hosts.is_empty() {
+         return left_out;
+@@ -616,6 +622,22 @@
+     // names; it is read as that kind of step, with its own flag, so its wall's
+     // opening is written by the same rule as any other wall the cutter reaches.
+     native_wall_cuts::resolve_shadow_steps(&mut steps);
++    let named: BTreeSet<(usize, usize)> = steps
++        .iter()
++        .flat_map(|(wall, list)| {
++            let holders: &[usize] = wall_entities.get(wall).map_or(&[], Vec::as_slice);
++            list.iter().flat_map(|step| {
++                let cutter = [&curtains, &doors, &windows]
++                    .into_iter()
++                    .find_map(|table| table.get(&step.cutter).copied());
++                holders
++                    .iter()
++                    .filter_map(move |&wall| Some((wall, cutter?)))
++            })
++        })
++        .filter(|&(wall, cutter)| hosted_in(&entities[cutter]) != Some(wall))
++        .collect();
++    cutters.extend(named);
+     let mut framed: BTreeSet<u64> = BTreeSet::new();
+     let mut rects: BTreeSet<u64> = BTreeSet::new();
+     let mut placed: BTreeSet<u64> = BTreeSet::new();
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -211,6 +211,10 @@
@@ -650,7 +870,7 @@
                      orient: s.fields["m_orientFlag"]
 --- a/src/research/native_saved_mesh/drawn.rs
 +++ b/src/research/native_saved_mesh/drawn.rs
-@@ -0,0 +1,689 @@
+@@ -0,0 +1,749 @@
 +//! What a face is drawn as, for a program that shows the shapes.
 +//!
 +//! The exact reader ([`face_indexed`]) refuses a face whose outline is open by a
@@ -732,6 +952,11 @@
 +    cross3(sub(b, a), sub(c, a))
 +}
 +
++fn unit(n: Xyz) -> Option<Xyz> {
++    let length = dot(n, n).sqrt();
++    (length > 1e-12 && length.is_finite()).then(|| n.map(|c| c / length))
++}
++
 +/// The surface a face lies on.
 +enum Sheet {
 +    Plane([Xyz; 3]),
@@ -764,7 +989,38 @@
 +        }
 +    }
 +
-+    fn at(&self, [mut u, v]: Uv) -> Result<Xyz> {
++    /// A place on the surface, given as near it as its parameters allow.
++    fn within(&self, surface: &ParametricSurface, [mut u, v]: Uv) -> Uv {
++        let [lo, hi] = surface.bounds();
++        if let Some(turn) = self.turn() {
++            if u > hi[0] + 1e-6 {
++                u -= ((u - hi[0]) / turn).ceil() * turn;
++            } else if u < lo[0] - 1e-6 {
++                u += ((lo[0] - u) / turn).ceil() * turn;
++            }
++        }
++        [u.clamp(lo[0], hi[0]), v.clamp(lo[1], hi[1])]
++    }
++
++    /// Which way the surface looks at a point, on whichever side.
++    fn look(&self, p: Uv) -> Option<Xyz> {
++        unit(match self {
++            Self::Plane([_, x, y]) => cross3(*x, *y),
++            Self::Cylinder {
++                basis: [_, x, y, _],
++                ..
++            } => {
++                let (sin, cos) = p[0].sin_cos();
++                std::array::from_fn(|k| cos * x[k] + sin * y[k])
++            }
++            Self::Curved(surface) => {
++                let [u, v] = self.within(surface, p);
++                surface.normal(u, v).ok()?
++            }
++        })
++    }
++
++    fn at(&self, [u, v]: Uv) -> Result<Xyz> {
 +        let point = match self {
 +            Self::Plane([o, x, y]) => std::array::from_fn(|k| o[k] + u * x[k] + v * y[k]),
 +            Self::Cylinder {
@@ -775,15 +1031,8 @@
 +                std::array::from_fn(|k| o[k] + radius * (cos * x[k] + sin * y[k]) + v * z[k])
 +            }
 +            Self::Curved(surface) => {
-+                let [lo, hi] = surface.bounds();
-+                if let Some(turn) = self.turn() {
-+                    if u > hi[0] + 1e-6 {
-+                        u -= ((u - hi[0]) / turn).ceil() * turn;
-+                    } else if u < lo[0] - 1e-6 {
-+                        u += ((lo[0] - u) / turn).ceil() * turn;
-+                    }
-+                }
-+                surface.evaluate(u.clamp(lo[0], hi[0]), v.clamp(lo[1], hi[1]))?
++                let [u, v] = self.within(surface, [u, v]);
++                surface.evaluate(u, v)?
 +            }
 +        };
 +        ensure!(point.iter().all(|c| c.is_finite()), "point out of reach");
@@ -941,28 +1190,8 @@
 +        .iter()
 +        .map(|&p| sheet.at(p))
 +        .collect::<Result<Vec<_>>>()?;
-+    let mut normals = vec![[0.; 3]; vertices.len()];
-+    for t in &triangles {
-+        let n = across(t.map(|i| vertices[i as usize]));
-+        for &i in t {
-+            (0..3).for_each(|k| normals[i as usize][k] += n[k]);
-+        }
-+    }
-+    let all: Xyz = std::array::from_fn(|k| normals.iter().map(|n| n[k]).sum());
-+    let unit = |n: Xyz| {
-+        let length = dot(n, n).sqrt();
-+        (length > 1e-12).then(|| n.map(|c| c / length))
-+    };
-+    let normal = unit(all)
-+        .or_else(|| normals.iter().find_map(|&n| unit(n)))
-+        .context("a face without a size")?;
-+    normals.iter_mut().for_each(|n| {
-+        *n = if level {
-+            normal
-+        } else {
-+            unit(*n).unwrap_or(normal)
-+        }
-+    });
++    let (normal, normals) =
++        looks(&sheet, &points, &vertices, &triangles).context("a face without a size")?;
 +    Ok(FaceMesh {
 +        face_index: fi,
 +        face_tag: f.fields["m_GInfo"]["m_tag"].as_i64().unwrap_or(-1),
@@ -975,6 +1204,41 @@
 +        analytic_surface: None,
 +        trim_uv: Vec::new(),
 +    })
++}
++
++/// Which way a face looks on the whole, and at each of its points.
++fn looks(
++    sheet: &Sheet,
++    points: &[Uv],
++    vertices: &[Xyz],
++    triangles: &[[u32; 3]],
++) -> Option<(Xyz, Vec<Xyz>)> {
++    let mut drawn = vec![[0.; 3]; vertices.len()];
++    for t in triangles {
++        let n = across(t.map(|i| vertices[i as usize]));
++        for &i in t {
++            (0..3).for_each(|k| drawn[i as usize][k] += n[k]);
++        }
++    }
++    let whole = unit(std::array::from_fn(|k| drawn.iter().map(|n| n[k]).sum()))
++        .or_else(|| drawn.iter().find_map(|&n| unit(n)))?;
++    if matches!(sheet, Sheet::Plane(_)) {
++        return Some((whole, vec![whole; vertices.len()]));
++    }
++    // The surface's own word where it has one, on the side the face is drawn on.
++    let own: Vec<Option<Xyz>> = points.iter().map(|&p| sheet.look(p)).collect();
++    let agree: f64 = own
++        .iter()
++        .zip(&drawn)
++        .filter_map(|(n, d)| Some(dot((*n)?, *d)))
++        .sum();
++    let side = if agree < 0. { -1. } else { 1. };
++    let all = own.iter().zip(&drawn).map(|(n, d)| {
++        n.map(|n| n.map(|c| c * side))
++            .or_else(|| unit(*d))
++            .unwrap_or(whole)
++    });
++    Some((whole, all.collect()))
 +}
 +
 +/// An outline with as many points as its curves need, each once.
@@ -1309,6 +1573,22 @@
 +            }));
 +        }
 +        assert!(sides.values().all(|&n| n <= 2));
++    }
++
++    #[test]
++    fn a_curved_side_looks_the_way_its_surface_does_right_to_its_ends() {
++        let sheet = cylinder();
++        let ring = [[0., 0.], [PI, 0.], [PI, 5.], [0., 5.]];
++        let (points, mut triangles, _) = fill(&sheet, &ring);
++        let vertices: Vec<Xyz> = points.iter().map(|&p| sheet.at(p).unwrap()).collect();
++        for side in [1., -1.] {
++            let (_, ways) = looks(&sheet, &points, &vertices, &triangles).unwrap();
++            for (p, way) in points.iter().zip(ways) {
++                assert!((way[0] - side * p[0].cos()).abs() < 1e-9);
++                assert!((way[1] - side * p[0].sin()).abs() < 1e-9);
++            }
++            triangles.iter_mut().for_each(|t| t.swap(1, 2));
++        }
 +    }
 +
 +    #[test]

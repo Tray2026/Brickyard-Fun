@@ -8,6 +8,7 @@ import { FACING, Pane } from './pane.js';
 import { Model } from './model.js';
 import { Renderer } from './gl.js';
 import { Snap } from './snap.js';
+import { Sunk } from './sunk.js';
 import { theme } from './theme.js';
 
 const PREFS = 'draftyard-prefs';
@@ -44,10 +45,12 @@ export class App {
     this.doc = doc; this.meta = meta;
     this.model = new Model(doc);
     this.model.on(u => this.changed(u));
+    this.sunk = new Sunk(this.model);
     this.gl.bulk = true;
-    for (const [id, g] of this.model.geo) this.gl.set(id, g);
+    for (const [id, lines] of this.sunk.update(this.model.geo.keys())) this.gl.set(id, this.model.geo.get(id), lines);
     this.gl.bulk = false; this.gl.hot = null;
     this.gl.sync();
+    this.plain = new Set(doc.of('wall').filter(w => w.mesh?.own && !this.model.geo.get(w.id)?.came).map(w => w.id)); this.fresh = new Set();
     const ui = meta.ui || {}, ok = id => doc.get(id)?.cat === 'view';
     this.cams = new Map((ui.cams || []).filter(([id]) => ok(id)));
     this.types = { ...ui.types };
@@ -67,7 +70,7 @@ export class App {
     this.panes = []; this.active = null; this.tabs = []; this.cams.clear(); this.sel.clear();
     this.hover = this.temp = this.tones = this.reveal = this.ghost = this.worldBox = null;
     this.geoIds.clear(); this.geoGone.clear(); this.memo = {};
-    this.doc = this.model = null;
+    this.doc = this.model = this.sunk = null;
   }
   /** What to remember about the screen, saved alongside the project. */
   uiState() {
@@ -76,9 +79,15 @@ export class App {
   }
 
   changed({ built, gone, diff }) {
-    for (const id of built) { const g = this.model.geo.get(id); this.gl.set(id, g || null); (g ? this.geoIds : this.geoGone).add(id); (g ? this.geoGone : this.geoIds).delete(id); }
+    for (const [id, lines] of this.sunk.update(built, gone)) this.gl.set(id, this.model.geo.get(id) || null, lines);
+    for (const id of built) { const g = this.model.geo.get(id); (g ? this.geoIds : this.geoGone).add(id); (g ? this.geoGone : this.geoIds).delete(id); }
     for (const id of gone) { this.gl.set(id, null); this.geoGone.add(id); this.geoIds.delete(id); }
     if (!this.doc.tx) this.snap.dirty(); // a preview must not snap to itself
+    // Walls that lost the outline they had in their file, as a wall drawn here has none of its own.
+    for (const id of built) {
+      const was = (diff.get(id)?.[0] || this.doc.get(id))?.mesh?.own, came = this.model.geo.get(id)?.came;
+      if (came) { this.plain.delete(id); this.fresh.delete(id); } else if (was && !this.plain.has(id) && this.model.geo.has(id)) { this.plain.add(id); this.fresh.add(id); }
+    }
     this.worldBox = null;
     let lost = false, views = false;
     for (const [id, [was, now]] of diff) {
@@ -252,8 +261,8 @@ export class App {
     pane.fit([Math.min(...xs) - m, Math.min(...ys) - m, Math.max(...xs) + m, Math.max(...ys) + m]);
   }
   edit(label, f) { this.tool?.drop(); return this.doc.edit(label, f); }
-  undo() { this.tool?.drop(); const l = this.doc.undo(); if (l) this.emit('note', 'Undid ' + l.toLowerCase()); }
-  redo() { this.tool?.drop(); const l = this.doc.redo(); if (l) this.emit('note', 'Redid ' + l.toLowerCase()); }
+  undo() { this.tool?.drop(); const l = this.doc.undo(); this.fresh.clear(); if (l) this.emit('note', 'Undid ' + l.toLowerCase()); }
+  redo() { this.tool?.drop(); const l = this.doc.redo(); this.fresh.clear(); if (l) this.emit('note', 'Redid ' + l.toLowerCase()); }
 
   // ---- Drawing ----
 
@@ -283,6 +292,10 @@ export class App {
     this.drawInk();
     this.took = performance.now() - t0;
     if (this.uiDirty) { this.uiDirty = false; this.emit('doc'); }
+    if (this.fresh.size && !this.doc.tx) {
+      const n = this.fresh.size; this.fresh.clear();
+      this.emit('note', n > 1 ? `${n} walls are plain now, without the outlines they had in Revit` : 'That wall is plain now, without the outline it had in Revit', { label: 'Undo', run: () => this.undo() });
+    }
   }
   drawInk() {
     const { ctx: c, dpr } = this;

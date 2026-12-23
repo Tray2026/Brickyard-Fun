@@ -8,6 +8,7 @@ pub mod data;
 pub mod mesh;
 pub mod outward;
 pub mod pieces;
+pub mod seams;
 pub mod thin;
 
 use rvt::RevitFile;
@@ -131,6 +132,7 @@ impl RvtFile {
             &control,
         );
         self.file.release_inflated_partitions();
+        thin::forget();
         let run = run.map_err(fail)?;
         self.mesh = mesh::build(&run.model, &mut |done, total| {
             report("meshes", done as u64, Some(total as u64));

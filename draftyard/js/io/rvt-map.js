@@ -130,9 +130,22 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
     }
     return best;
   };
+  /** The rings round flat triangles, given as corners in turn: outsides one way round, holes the other. Null if they don't join up. */
+  const ringsOf = tris => {
+    const { id, pts } = weld(), edges = new Map(), next = new Map(), rings = [];
+    for (const t of tris) { const v = t.map(id); for (let k = 0; k < 3; k++) { const p = v[k], q = v[(k + 1) % 3]; if (p === q) continue; if (!edges.delete(q + '|' + p)) edges.set(p + '|' + q, [p, q]); } }
+    for (const [p, q] of edges.values()) next.has(p) ? next.get(p).push(q) : next.set(p, [q]);
+    for (const start of next.keys()) while (next.get(start)?.length) {
+      const ring = [start]; let at = next.get(start).pop();
+      while (at !== start && at !== undefined && ring.length < 5000) { ring.push(at); at = next.get(at)?.pop(); }
+      if (at !== start) return null;
+      if (ring.length > 2) rings.push(tidy(ring.map(k => pts[k]), 1e-3));
+    }
+    return rings.filter(r => r.length > 2);
+  };
   /** The flat face at height z, up or down, as {poly, holes}, if there is one and it is all of the thing's plan. */
   const outlineAt = (list, z, up) => {
-    const { id, pts } = weld(), edges = new Map(), point = i => id([pos[i * 3], pos[i * 3 + 1]]);
+    const tris = [];
     let flat = 0, all = 0;
     for (const [v0, , i0, n] of list) for (let i = i0; i < i0 + n; i += 3) {
       const t = [idx[i] + v0, idx[i + 1] + v0, idx[i + 2] + v0], [a, b, c] = t.map(k => [pos[k * 3], pos[k * 3 + 1]]), A = cross(sub(b, a), sub(c, a)) / 2 * (up ? 1 : -1);
@@ -141,22 +154,78 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
       all += level ? 0 : A;
       if (!level) continue;
       flat += A;
-      const v = up ? t.map(point) : [point(t[0]), point(t[2]), point(t[1])];
-      for (let k = 0; k < 3; k++) { const p = v[k], q = v[(k + 1) % 3]; if (p === q) continue; if (!edges.delete(q + '|' + p)) edges.set(p + '|' + q, [p, q]); }
+      tris.push(up ? [a, b, c] : [a, c, b]);
     }
-    if (flat < 0.01) return null;
-    const next = new Map();
-    for (const [p, q] of edges.values()) next.has(p) ? next.get(p).push(q) : next.set(p, [q]);
-    const rings = [];
-    for (const start of next.keys()) while (next.get(start)?.length) {
-      const ring = [start]; let at = next.get(start).pop();
-      while (at !== start && at !== undefined && ring.length < 5000) { ring.push(at); at = next.get(at)?.pop(); }
-      if (at !== start) return null;
-      if (ring.length > 2) rings.push(tidy(ring.map(k => pts[k]), 1e-3));
-    }
-    const outer = rings.filter(r => r.length > 2 && area(r) > 0.005), holes = rings.filter(r => r.length > 2 && area(r) < -0.005);
+    const rings = flat >= 0.01 && ringsOf(tris);
+    if (!rings) return null;
+    const outer = rings.filter(r => area(r) > 0.005), holes = rings.filter(r => area(r) < -0.005);
     if (outer.length !== 1) return null;
     return { poly: outer[0], holes: holes.map(h => h.reverse()), flat, all };
+  };
+  /**
+   * How far to the left of u a wall's two sides lie, right one first: its large upright faces, not the skirting on them.
+   * `full` on them is how much of the space between it fills: 1, more or less, if it is a wall, whatever its outline.
+   */
+  const sidesIn = (list, u) => {
+    const n = left(u), by = [new Map(), new Map()], [v] = list[0], O = [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]];
+    let V = 0;
+    for (const [v0, , i0, k] of list) for (let i = i0; i < i0 + k; i += 3) {
+      const t = [0, 1, 2].map(j => { const o = (idx[i + j] + v0) * 3, x = pos[o], y = pos[o + 1]; return [x * u[0] + y * u[1], pos[o + 2], x * n[0] + y * n[1]]; }), A = cross(sub(t[1], t[0]), sub(t[2], t[0])) / 2;
+      const [p, q, r] = [0, 1, 2].map(j => { const o = (idx[i + j] + v0) * 3; return [pos[o] - O[0], pos[o + 1] - O[1], pos[o + 2] - O[2]]; }); V += (p[0] * (q[1] * r[2] - q[2] * r[1]) + p[1] * (q[2] * r[0] - q[0] * r[2]) + p[2] * (q[0] * r[1] - q[1] * r[0])) / 6;
+      if (Math.abs(A) < 1e-7 || Math.max(t[0][2], t[1][2], t[2][2]) - Math.min(t[0][2], t[1][2], t[2][2]) > 1e-3) continue;
+      const side = by[A < 0 ? 1 : 0], at = Math.round(t[0][2] * 1000), f = side.get(at) || { n: t[0][2], A: 0 };
+      side.set(at, f); f.A += Math.abs(A);
+    }
+    const [r, l] = by.map((m, i) => { const f = [...m.values()], most = Math.max(...f.map(q => q.A)); return f.filter(q => q.A > most / 2).sort((p, q) => i ? q.n - p.n : p.n - q.n)[0]; });
+    return r && l && l.n - r.n > 1e-3 ? Object.assign([r.n, l.n], { full: Math.abs(V) / ((r.A + l.A) / 2 * (l.n - r.n)) }) : null;
+  };
+  /**
+   * What is cut right through a wall, as boxes along it and up: [[s0, z0, s1, z1]]. Its two faces are laid out in a grid
+   * of all the lines there are in them; what nothing covers, not even a skirting or a ledge, is a hole. One that runs
+   * out at an end or the top must be a true rectangle, or a sloping top would pass for one. What the next wall takes off
+   * an end is no hole. `own` on the list says there is more missing than that: the wall has an outline of its own.
+   */
+  const holesIn = (list, a, b) => {
+    const u = unit(sub(b, a)), n = left(u), sides = [new Map(), new Map()], L = dist(a, b);
+    for (const [v0, , i0, k] of list) for (let i = i0; i < i0 + k; i += 3) {
+      const t = [0, 1, 2].map(j => { const o = (idx[i + j] + v0) * 3, x = pos[o] - a[0], y = pos[o + 1] - a[1]; return [x * u[0] + y * u[1], pos[o + 2], x * n[0] + y * n[1]]; });
+      if (Math.max(t[0][2], t[1][2], t[2][2]) - Math.min(t[0][2], t[1][2], t[2][2]) > 1e-3) continue;
+      const A = cross(sub(t[1], t[0]), sub(t[2], t[0])) / 2, side = sides[A < 0 ? 0 : 1], at = Math.round(t[0][2] * 500), f = side.get(at) || { A: 0, tris: [], n: t[0][2] }; // seen along the wall and up, the left face turns the other way
+      if (Math.abs(A) < 1e-7) continue;
+      side.set(at, f); f.A += Math.abs(A); f.tris.push(A < 0 ? [t[0], t[2], t[1]] : t);
+    }
+    const large = sides.map(m => [...m.values()].sort((p, q) => q.A - p.A)[0]), faces = large.map(f => f && ringsOf(f.tris.map(t => t.map(p => [p[0], p[1]]))));
+    if (!faces[0]?.length || !faces[1]?.length) return [];
+    const small = sides.flatMap(m => [...m.values()]).filter(f => !large.includes(f)).flatMap(f => f.tris), T = Math.abs(large[0].n - large[1].n);
+    const bare = p => faces.every(r => r.filter(q => inside(p, q)).length % 2 === 0), under = p => small.some(t => { const c = [0, 1, 2].map(i => cross(sub(t[(i + 1) % 3], t[i]), sub(p, t[i]))); return c.every(v => v >= 0) || c.every(v => v <= 0); });
+    const reach = small.flat().reduce(([p, q], v) => [Math.min(p, v[1]), Math.max(q, v[1])], [Infinity, -Infinity]).filter(isFinite); // as far down as its skirting goes
+    const lines = k => { const l = faces.flat(2).map(p => p[k]).concat(k ? reach : []).sort((p, q) => p - q), o = [l[0]]; for (const v of l) if (v > o[o.length - 1] + 0.004) o.push(v); return o; }, S = lines(0), Z = lines(1), W = S.length - 1, H = Z.length - 1;
+    if (W * H > 20000 || W < 1 || H < 1) return [];
+    const open = new Float32Array(W * H), out = []; // how much of each square of the grid is open, where at least half of it is
+    let less = 0;
+    for (let i = 0; i < W; i++) for (let j = 0; j < H; j++) {
+      const at = (x, y) => [S[i] + (S[i + 1] - S[i]) * x, Z[j] + (Z[j + 1] - Z[j]) * y], size = (S[i + 1] - S[i]) * (Z[j + 1] - Z[j]), few = [[0.1, 0.11], [0.9, 0.12], [0.11, 0.9], [0.89, 0.88], [0.51, 0.48]].filter(([x, y]) => bare(at(x, y))).length;
+      if (!few) continue;
+      let share = few === 5 ? 1 : 0;
+      if (!share) for (let k = 0; k < 100; k++) if (bare(at((k % 10 + 0.53) / 10, ((k / 10 | 0) + 0.47) / 10))) share += 0.01; // a slope or a curve runs through it
+      if (share < 0.5 || under(at(0.51, 0.48))) less += share * size; else open[j * W + i] = share;
+    }
+    for (let c = 0; c < W * H; c++) {
+      if (!open[c]) continue;
+      const go = [[c, open[c]]], q = [W, H, 0, 0]; let A = 0; open[c] = 0;
+      while (go.length) {
+        const [k, share] = go.pop(), i = k % W, j = (k - i) / W; A += share * (S[i + 1] - S[i]) * (Z[j + 1] - Z[j]);
+        q[0] = Math.min(q[0], i); q[1] = Math.min(q[1], j); q[2] = Math.max(q[2], i + 1); q[3] = Math.max(q[3], j + 1);
+        for (const [x, y] of [[i - 1, j], [i + 1, j], [i, j - 1], [i, j + 1]]) if (x >= 0 && y >= 0 && x < W && y < H && open[y * W + x]) { go.push([y * W + x, open[y * W + x]]); open[y * W + x] = 0; }
+      }
+      const r = [S[q[0]], Z[q[1]], S[q[2]], Z[q[3]]], end = q[0] === 0 || q[2] === W, all = (r[2] - r[0]) * (r[3] - r[1]);
+      if (end && r[2] - r[0] < T + 0.01) continue;
+      if (q[0] === 0) r[0] = 0; if (q[2] === W) r[2] = L;
+      if (r[0] >= 0 && r[2] <= L && r[2] - r[0] > 0.05 && r[3] - r[1] > 0.05 && A > all * (end || q[3] === H ? 0.98 : 0.7)) out.push(r); else less += A;
+    }
+    out.own = less > (S[W] - S[0]) * (Z[H] - Z[0]) * 0.02;
+    out.face = Math.max(large[0].A, large[1].A) + out.reduce((k, r) => k + (r[2] - r[0]) * (r[3] - r[1]), 0); // its side, holes and all
+    return out;
   };
   /** A roof of one pitch, from its upward faces: {poly, slope, gables, eave}. */
   const pitched = list => {
@@ -310,6 +379,11 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
   /** Base and top the way walls and columns say them. */
   const stand = (el, z0, z1) => { const { off, ...r } = el, t = topAt(z0, z1); return { ...r, ...(off ? { base: off } : {}), ...(t ? { top: t.id } : { h: z1 - z0 }) }; };
 
+  // Shapes modelled in place and filed under walls. Such a family is made for the one thing and named like its type
+  // ("Light Pole 2: Light Pole"), which a real wall's never is ("Basic Wall: Brick 200").
+  const famOf = e => e.fam || param(e, 'Family') || '', stem = s => String(s).replace(/[\s\d]+$/, ''), kin = new Map(), hosts = new Set();
+  for (const e of model.elements) { if (e.t === 'IFCWALL' && famOf(e)) kin.set(famOf(e), (kin.get(famOf(e)) || 0) + 1); if (e.host !== undefined) hosts.add(whole(e.host)); }
+  const inPlace = e => kin.get(famOf(e)) < 3 && !hosts.has(e.i) && stem(famOf(e)) === stem(e.typ || param(e, 'Type') || '');
   function wall(e, list, filed) {
     const info = model.layers?.[e.id], n = info?.out && Math.hypot(...info.out) > 0.5 ? unit(info.out) : null, curtain = e.t === 'IFCCURTAINWALL' || /curtain/i.test(e.fam || '');
     const about = pieces.get(e.i)?.map(i => els.get(i)) || [], d = draw(e, filed), box0 = boxIn(list), z0 = box0[2], z1 = box0[5];
@@ -319,19 +393,23 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
     let b = u && boxIn(list, [0, 0], u);
     if (!b || (b[4] - b[1] > Math.max(T, 0.05) * 1.5 + 0.12)) { const r = runs(list); if (r) { const bb = boxIn(list, [0, 0], r.u); if (!b || bb[4] - bb[1] < (b[4] - b[1]) * 0.7) { u = r.u; b = bb; if (n && dot(left(u), n) < 0) { u = mul(u, -1); b = boxIn(list, [0, 0], u); } } } }
     const deep = b[4] - b[1], long = b[3] - b[0], only = !curtain && guess(e, list), slant = only && !T && z1 - z0 > 1.5 && deep > 0.6 && deep * 4 > long; // the box round a wall that runs at an angle
+    // Types whose names can't be read may all be called the same. Walls of one type are as thick as each other, so these are told apart by that.
+    const faces = curtain || slant ? null : sidesIn(list, u), [right, over] = faces || [b[1], b[4]], thick = over - right;
+    const shape = !curtain && !slant && !only && !d.mesh.open && (inPlace(e) || thick > Math.max(1, z1 - z0) || Math.abs((faces?.full || 0) - 1) > (kin.get(famOf(e)) > 2 ? 0.45 : 0.15));
+    if (shape) { const el = stand(base(e, 'wall', z0), z0, z1), type = typeOf({ n: e.typ || param(e, 'Type') || 'Wall' }, 'wall', 'shape', () => ({ kind: 'basic', use: 'interior', layers: [{ m: d.solid[0] || mat['White paint'], t: 0.2, role: 'structure' }], group: undefined, fixed: true })); keep(e, { ...el, type }, { ...d.mesh, q: { length: ((param(e, 'Length') || 0) * FT) || long } }); return; }
     const type = typeOf(e, 'wall', undefined, () => {
       if (curtain) {
         const panes = about.filter(p => p.t === 'IFCPLATE' && p.bb), bars = about.filter(p => p.t === 'IFCMEMBER' && p.bb), wide = p => Math.max(p.bb[3] - p.bb[0], p.bb[4] - p.bb[1]) * FT, thin = p => Math.min(p.bb[3] - p.bb[0], p.bb[4] - p.bb[1], p.bb[5] - p.bb[2]) * FT, mull = bars.length ? Math.max(0.02, median(bars.map(thin))) : 0.05;
         return { kind: 'curtain', use: 'exterior', u: panes.length ? Math.max(0.2, median(panes.map(wide)) + mull) : 1.5, v: panes.length ? Math.max(0.2, median(panes.map(p => (p.bb[5] - p.bb[2]) * FT)) + mull) : 1.5, mull, deep: Math.min(0.4, Math.max(0.05, deep)), glass: d.glass[0] || mat.Glass, frame: d.solid[0] || mat['Aluminium, dark'] };
       }
-      const layers = layersOf(e, T || (slant ? 0.2 : deep), filed), outside = param(e, 'IsExternal') ?? !/interior|partition|internal/i.test(e.typ || '');
+      const layers = layersOf(e, T || (slant ? 0.2 : thick), filed), outside = param(e, 'IsExternal') ?? !/interior|partition|internal/i.test(e.typ || '');
       return { kind: 'basic', use: outside ? 'exterior' : 'interior', layers };
-    });
+    }, curtain || T || slant ? '' : length(thick, units || 'mm', { unit: true, den: 8 }));
     const t = curtain ? deep : T || sum(doc.get(type).layers), el = stand(base(e, 'wall', z0), z0, z1), mark = param(e, 'Mark');
     if (mark) el.mark = String(mark);
     // Bent, leaning or stepped in plan: kept as it is, since nothing here draws one.
     if (slant || deep > t * 1.6 + 0.1 || long < 0.05) { const veil = only && (slant || (T && z1 - z0 > 1.5 && deep > 0.4 && deep * 8 > long) || holdsOthers(e, box0)), mesh = veil ? veiled(d.mesh) : d.mesh; keep(e, { ...el, type, ...(veil ? { rough: 'veil' } : {}) }, { ...mesh, q: { length: ((param(e, 'Length') || 0) * FT) || long } }); return; }
-    const m = (b[1] + b[4]) / 2, at = s => mad(mul(u, s), left(u), m);
+    const m = (right + over) / 2, at = s => mad(mul(u, s), left(u), m);
     walls.push({ e, list, el: { ...el, type, a: at(b[0]), b: at(b[3]), ...(Math.abs(t - (curtain ? doc.get(type).deep : sum(doc.get(type).layers))) > 0.0015 ? { thick: t } : {}) }, d, t, z0, z1 });
   }
 
@@ -354,10 +432,14 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
   function hosted(e, list, cat) {
     const at = e.at ? pt(e.at) : null, r = e.rot || 0, u = [Math.cos(r), Math.sin(r)], d = draw(e, cat), box = list.length ? boxIn(list) : null;
     const c = at && e.cut ? mad(mad(at, u, e.cut[2] * FT), left(u), e.cut[3] * FT) : at || [(box[0] + box[3]) / 2, (box[1] + box[4]) / 2];
-    const z = (at ? at[2] : box[2]) + (e.cut?.[4] ? e.cut[4][0] * FT : 0), mark = cat === 'window' ? param(e, 'Mark', 'Type Mark') : param(e, 'Mark');
+    let z = (at ? at[2] : box[2]) + (e.cut?.[4] ? e.cut[4][0] * FT : 0);
+    const mark = cat === 'window' ? param(e, 'Mark', 'Type Mark') : param(e, 'Mark');
     const only = !!box && guess(e, list), thru = only && wallThrough(box), w = walls.find(w => w.e.i === whole(e.host)) || (only ? thru?.w : nearWall(c, z, u)), dir = w && unit(sub(w.el.b, w.el.a)), along = !w || Math.abs(dot(dir, u)) > 0.7;
-    const W = (e.size?.[0] || (only && !e.cut && thru ? (thru.s1 - thru.s0) / FT : along ? e.cut?.[0] ?? e.ex?.w : e.cut?.[1] ?? e.ex?.d) || 0) * FT || (box ? (() => { const b = boxIn(list, [0, 0], dir || u); return b[3] - b[0]; })() : 0.9);
-    const H = (e.size?.[1] || e.cut?.[4]?.[1] || e.ex?.h || 0) * FT || (box ? box[5] - box[2] : 2.1), says = (e.fam || '') + ' ' + (e.typ || '') + ' ' + (e.n || '');
+    let W = (e.size?.[0] || (only && !e.cut && thru ? (thru.s1 - thru.s0) / FT : along ? e.cut?.[0] ?? e.ex?.w : e.cut?.[1] ?? e.ex?.d) || 0) * FT || (box ? (() => { const b = boxIn(list, [0, 0], dir || u); return b[3] - b[0]; })() : 0.9);
+    let H = (e.size?.[1] || e.cut?.[4]?.[1] || e.ex?.h || 0) * FT || (box ? box[5] - box[2] : 2.1);
+    // The hole it really has in its wall says where its middle is, and how big it is if what the file says is far from that.
+    const says = (e.fam || '') + ' ' + (e.typ || '') + ' ' + (e.n || ''), hole = w && !only && list.length ? holeOf(w, boxIn(list, [0, 0], dir), dot(w.el.a, dir)) : null;
+    if (hole) { const [s0, z0, s1, z1] = hole; if (Math.abs(s1 - s0 - W) > 0.12) W = s1 - s0; if (z0 > w.z0 + 0.02 ? Math.abs(z - z0) > 0.05 : z > z0 + 0.05) z = z0; if (Math.abs(z + H - z1) > 0.12 && z1 < w.z1 - 0.02) H = z1 - z; }
     const type = typeOf(e, cat, undefined, () => cat === 'door' ? { shape: e.void ? 'cased' : doorShape(says, W), w: W, h: H, frame: d.solid[1] || d.solid[0] || mat['White paint'], panel: d.solid[0] || mat['White paint'], glass: d.glass[0] || mat.Glass, ...(d.glass.length || (only && /glass|glaz|lite\b|storefront/i.test(says)) ? { glazed: true } : {}) }
       : { shape: /double.?hung|\bsash\b/i.test(says) ? 'hung' : /slid/i.test(says) ? 'slider' : /awning|hopper/i.test(says) ? 'awning' : /casement/i.test(says) ? 'casement' : 'fixed', w: W, h: H, sill: w ? Math.max(0, z - lv.find(l => l.id === w.el.level).z) : 0.9, frame: d.solid[0] || mat['White paint'], glass: d.glass[0] || mat.Glass });
     const t = doc.get(type), el = { ...base(e, cat, z), type, ...(mark !== undefined ? { mark: String(mark) } : {}), ...(Math.abs(W - t.w) > 0.001 ? { w: W } : {}), ...(Math.abs(H - t.h) > 0.001 ? { h: H } : {}) };
@@ -365,8 +447,18 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
     if (w) {
       const { level, ...rest } = el, side = only && spread(box, w.el);
       // Its box takes in the open leaf, so it says which side that is on, though not which edge it hangs from.
-      keep(e, { ...rest, host: w.id, d: only && !e.cut && thru ? (thru.s0 + thru.s1) / 2 : dot(sub(c, w.el.a), dir), sill: z - doc.z(w.el.level), ...(only ? { rough: 'own', ...(cat === 'door' && side.n0 + side.n1 < -0.1 ? { flipY: true } : {}) } : {}) }, only ? undefined : d.mesh);
+      keep(e, { ...rest, host: w.id, d: hole ? (hole[0] + hole[2]) / 2 : only && !e.cut && thru ? (thru.s0 + thru.s1) / 2 : dot(sub(c, w.el.a), dir), sill: z - doc.z(w.el.level), ...(only ? { rough: 'own', ...(cat === 'door' && side.n0 + side.n1 < -0.1 ? { flipY: true } : {}) } : {}) }, only ? undefined : d.mesh);
     } else keep(e, { ...el, at: [c[0], c[1]], rot: r, ...(only ? { rough: 'veil' } : {}) }, only ? veiled(d.mesh) : d.mesh);
+  }
+  /** The hole in a wall that something stands in, by the box round its shape: one it fills, and not one it shares or that the wall ends in. */
+  function holeOf(w, b, from) {
+    const s0 = b[0] - from, s1 = b[3] - from, L = dist(w.el.a, w.el.b);
+    let best = null, most = 0;
+    for (const q of w.holes || []) {
+      const over = Math.max(0, Math.min(s1, q[2]) - Math.max(s0, q[0])) * Math.max(0, Math.min(b[5], q[3]) - Math.max(b[2], q[1]));
+      if (over > most && over > (q[2] - q[0]) * (q[3] - q[1]) * 0.6 && q[2] - q[0] < s1 - s0 + 0.2 && q[0] > 1e-3 && q[2] < L - 1e-3) { most = over; best = q; }
+    }
+    return best;
   }
   /** How far a box reaches along a wall, and to its left. */
   function spread(b, { a, b: q }) {
@@ -452,6 +544,10 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
     }
     return best;
   }
+  for (const w of walls) if (doc.get(w.el.type).kind !== 'curtain' && !boxy(w.list)) {
+    w.holes = holesIn(w.list, w.el.a, w.el.b);
+    if (w.holes.own) doc.set(w.id, { mesh: { ...doc.get(w.id).mesh, own: true } });
+  }
   // Holes nothing fills are openings, so that a wall built afresh keeps them.
   const hole = doc.types('opening')[0];
   const opens = [];
@@ -462,6 +558,8 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
     if (x1 - x0 > 0.02 && y1 - y0 > 0.02 && d > 0 && d < dist(w.el.a, w.el.b)) opens.push([w, d, x1 - x0, y1 - y0, at[2] + y0, o.by]);
   }
   for (const job of jobs) if (job[0] === 1) { const [, e, k, list] = go(job); hosted(e, list, k.cat); }
+  // And those its shape shows, of which the file says nothing.
+  for (const w of walls) for (const [s0, z0, s1, z1] of w.holes || []) opens.push([w, (s0 + s1) / 2, s1 - s0, z1 - z0, z0]);
   for (const [w, d, W, H, z, by] of opens) {
     const s = z - doc.z(w.el.level), taken = [...HOSTED].some(c => doc.of(c).some(h => h.host === w.id && Math.abs(h.d - d) < (W + (h.w || doc.typeOf(h).w)) / 2 - 0.02 && Math.abs(h.sill - s) < H));
     if (!taken) { doc.add({ cat: 'opening', type: hole.id, host: w.id, d, sill: s, w: W, h: H, src: [key, by || w.e.id || ''] }); counts.opening = (counts.opening || 0) + 1; }
@@ -488,11 +586,14 @@ export function toProject({ name = 'Revit project', key = 'rvt', units, model, m
       const b = r.box;
       if (b[0] > x1 || b[3] < x0 || b[1] > y1 || b[4] < y0 || b[2] > z1 + 0.5 || b[5] < z1 - 0.5) continue;
       r.under ||= underOf(r.list.map(([v0, vn, i0, k]) => ({ pos: pos.subarray(v0 * 3, (v0 + vn) * 3), idx: idx.subarray(i0, i0 + k) })));
-      let under = 0, lo = Infinity, hi = -Infinity;
-      for (const s of [1, -1]) { const p = profileUnder(r.under, mad(el.a, n, s), mad(el.b, n, s)); p.forEach(([k, z], i) => { if (z === undefined) return; lo = Math.min(lo, z); hi = Math.max(hi, z); if (i && p[i - 1][1] !== undefined) under += k - p[i - 1][0]; }); }
+      let under = 0, lo = Infinity, hi = -Infinity, side = 0;
+      for (const s of [1, -1]) { const p = profileUnder(r.under, mad(el.a, n, s), mad(el.b, n, s)); p.forEach(([k, z], i) => { if (z === undefined) return; lo = Math.min(lo, z); hi = Math.max(hi, z); if (i && p[i - 1][1] !== undefined) { under += k - p[i - 1][0]; side += (k - p[i - 1][0]) * ((z + p[i - 1][1]) / 2 - z0) / 2; } }); }
       if (under < L || lo < z0 + 0.2 || Math.abs(hi - z1) > (joined ? 0.35 : 0.06)) continue;
-      const top = outlineAt(w.list, z1, true), box = top && top.flat > L * t * 0.9;
-      doc.set(w.id, { attach: r.id, ...(box && hi - lo > 0.01 ? { mesh: undefined } : {}) });
+      // Its own side has to be about as large as the roof would make it, unless it is a box just as tall as that.
+      const top = outlineAt(w.list, z1, true), box = top && top.flat > L * t * 0.9, face = w.holes?.face, off = face ? Math.abs(side - face) : 0;
+      if (off > side * 0.12 + t * (hi - z0) && !(box && Math.abs(hi - z1) < 0.06)) continue;
+      const { own, ...mesh } = doc.get(w.id).mesh || {}, same = own && off < side * 0.03 + t * (hi - z0); // the outline it has is the one the roof gives it
+      doc.set(w.id, { attach: r.id, ...(box && hi - lo > 0.01 ? { mesh: undefined } : same ? { mesh } : {}) });
       break;
     }
   }

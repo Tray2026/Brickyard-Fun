@@ -6,16 +6,16 @@ import { INNER, OUTER, SEAM } from '../mesh.js';
 
 const EPS = 1e-5;
 
-/** What stays solid between two stations: [bottom, top] pairs, top null for the wall's own. */
-function solids(s0, s1, z0, openings) {
+/** What stays solid between two stations: [bottom, top] pairs, top null for the wall's own, which is at `hi` where it is highest. */
+function solids(s0, s1, z0, openings, hi) {
   let list = [[z0, null]];
   for (const o of openings) {
-    if (o.s0 > s0 + EPS || o.s1 < s1 - EPS) continue;
+    if (o.s0 > s0 + EPS || o.s1 < s1 - EPS || o.z0 > hi - EPS) continue;
     const out = [];
     for (const [b, t] of list) {
       if (o.z1 <= b + EPS || (t !== null && o.z0 >= t - EPS)) { out.push([b, t]); continue; }
       if (o.z0 > b + EPS) out.push([b, o.z0]);
-      if (t === null || o.z1 < t - EPS) out.push([o.z1, t]);
+      if (o.z1 < (t ?? hi) - EPS) out.push([o.z1, t]);
     }
     list = out;
   }
@@ -71,10 +71,11 @@ export function buildWall(M, w) {
   const brk = inner.filter(s => s > lo + EPS && s < hi - EPS), N = brk.length + 1;
   const mids = [lo, ...brk, hi];
   const strips = [];
-  for (let i = 0; i < N; i++) strips.push(solids(mids[i], mids[i + 1], z0, w.openings));
   const at = (k, o) => k === 0 ? start(o) : k === N ? stop(o) : Math.min(stop(o), Math.max(start(o), brk[k - 1]));
   const P = (s, o, z) => [a[0] + d[0] * s + n[0] * o, a[1] + d[1] * s + n[1] * o, z];
-  const Z = (z, s, o) => z === null ? top(s, o) : z;
+  // Nothing goes higher than the wall, nor lower than the foot of its piece, where its top slopes through an opening.
+  const Z = (z, s, o, b = -Infinity) => Math.max(b, z === null ? top(s, o) : Math.min(z, top(s, o)));
+  for (let i = 0; i < N; i++) strips.push(solids(mids[i], mids[i + 1], z0, w.openings, Math.max(...[w.l, -w.r].flatMap(o => [top(at(i, o), o), top(at(i + 1, o), o)]))));
 
   for (const y of slabs) {
     // The two faces, stitched so that every opening corner is a shared point.
@@ -85,7 +86,7 @@ export function buildWall(M, w) {
         if (s1 - s0 < EPS) continue;
         for (const [b, t] of strips[i]) {
           const chain = (s, other) => {
-            const z1 = Z(t, s, o), z = [b, z1];
+            const z1 = Z(t, s, o, b), z = [b, z1];
             for (const [p, q] of other || []) for (const v of [p, q]) if (v !== null && v > b + EPS && v < z1 - EPS) z.push(v);
             return z.sort((p, q) => p - q);
           };
@@ -106,14 +107,14 @@ export function buildWall(M, w) {
     for (let i = 0; i < N; i++) for (const [b, t] of strips[i]) {
       const c = [[at(i, y.o1), y.o1], [at(i, y.o2), y.o2], [at(i + 1, y.o2), y.o2], [at(i + 1, y.o1), y.o1]];
       if (c[3][0] - c[0][0] < EPS && c[2][0] - c[1][0] < EPS) continue;
-      M.face(c.map(([s, o]) => P(s, o, Z(t, s, o))), y.m);
+      M.face(c.map(([s, o]) => P(s, o, Z(t, s, o, b))), y.m);
       M.face(c.slice().reverse().map(([s, o]) => P(s, o, b)), y.m);
     }
     // Ends and the sides of openings.
     const cap = (k, list, dir) => {
       const s1 = at(k, y.o1), s2 = at(k, y.o2);
       for (const [b, t] of list) {
-        const q = [P(s1, y.o1, b), P(s2, y.o2, b), P(s2, y.o2, Z(t, s2, y.o2)), P(s1, y.o1, Z(t, s1, y.o1))];
+        const q = [P(s1, y.o1, b), P(s2, y.o2, b), P(s2, y.o2, Z(t, s2, y.o2, b)), P(s1, y.o1, Z(t, s1, y.o1, b))];
         M.face(dir < 0 ? q : q.reverse(), y.m);
       }
     };
@@ -128,7 +129,7 @@ export function buildWall(M, w) {
     M.kind = SEAM;
     const s1 = at(k, w.l), s2 = at(k, -w.r), t = 0.003 * dir;
     for (const [b, u] of list) {
-      const z1 = Z(u, s1, w.l), z2 = Z(u, s2, -w.r), c = [P(s1, w.l, b), P(s2, -w.r, b), P(s2, -w.r, z2), P(s1, w.l, z1)], o = [P(s1 + t, w.l, b), P(s2 + t, -w.r, b), P(s2 + t, -w.r, z2), P(s1 + t, w.l, z1)];
+      const z1 = Z(u, s1, w.l, b), z2 = Z(u, s2, -w.r, b), c = [P(s1, w.l, b), P(s2, -w.r, b), P(s2, -w.r, z2), P(s1, w.l, z1)], o = [P(s1 + t, w.l, b), P(s2 + t, -w.r, b), P(s2 + t, -w.r, z2), P(s1 + t, w.l, z1)];
       const f = q => M.face(dir < 0 ? q : q.slice().reverse(), w.wrap);
       f(o); f(c.slice().reverse());
       for (let i = 0; i < 4; i++) { const j = (i + 1) % 4; f([o[j], o[i], c[i], c[j]]); }
@@ -152,10 +153,10 @@ export function buildWall(M, w) {
       if (s1 - s0 < EPS) continue;
       for (const [b, t] of strips[i]) {
         edge(P(s0, o, b), P(s1, o, b), b === z0 ? flushB : []);
-        edge(P(s0, o, Z(t, s0, o)), P(s1, o, Z(t, s1, o)), t === null ? flushT : []);
+        edge(P(s0, o, Z(t, s0, o, b)), P(s1, o, Z(t, s1, o, b)), t === null ? flushT : []);
       }
     }
-    const upright = (k, list) => { const s = at(k, o); for (const [b, t] of list) M.line(P(s, o, b), P(s, o, Z(t, s, o))); };
+    const upright = (k, list) => { const s = at(k, o); for (const [b, t] of list) { const z = Z(t, s, o); if (z > b + EPS) M.line(P(s, o, b), P(s, o, z)); } };
     if (!foot.straightA) upright(0, strips[0]);
     if (!foot.straightB) upright(N, strips[N - 1]);
     for (let k = 1; k < N; k++) upright(k, [...less(strips[k - 1], strips[k]), ...less(strips[k], strips[k - 1])]);

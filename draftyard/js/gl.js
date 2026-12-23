@@ -108,13 +108,16 @@ void main(){
 
 const LINE_VS = `#version 300 es
 precision highp float; precision highp int;
-layout(location=0) in vec3 aA; layout(location=1) in vec3 aB; layout(location=2) in uint aSlot;
-uniform mat4 uVP; uniform vec3 uO,uF; uniform vec2 uRes,uZ; uniform float uW,uBias,uPix; uniform bool uPersp,uOwn;${STATE}
+layout(location=0) in vec3 aA; layout(location=1) in vec3 aB; layout(location=2) in uint aSlot; layout(location=3) in uint aOver;
+uniform mat4 uVP; uniform vec3 uO,uF; uniform vec2 uRes,uZ; uniform float uW,uBias,uPix; uniform bool uPersp,uOwn,uBare,uBoxed; uniform vec3 uB1; uniform vec4 uEye;${STATE}
 flat out uint vF; flat out uint vId; out vec3 vP; flat out float vA;
+// Whether what hides a line does so from here: from anywhere if the line is inside it; else from above, at this steepness or more.
+bool hides(uint k){ if(k==0u) return true; if(uBoxed&&(k>3u||max(aA.z,aB.z)-uO.z+.05>uB1.z)) return false; return min(normalize(uEye.xyz-aA*uEye.w).z,normalize(uEye.xyz-aB*uEye.w).z)*254.>=float(k-1u); }
 void main(){
   uvec4 st=stateOf(aSlot); uint fl=aSlot>>24; vF=st.r|((fl&2u)<<7); vId=(aSlot&0xFFFFFFu)+1u; vA=1.; // bit 256: a plan symbol, shown however deep
   gl_Position=vec4(2.,2.,2.,1.); vP=aA;
   if((st.r&1u)!=0u||(!uOwn&&(fl&7u&uSkip)!=0u)) return;
+  if(aOver!=0u&&!uBare&&(stateOf(aOver-1u).r&33u)==0u&&hides(aOver>>24)) return; // unless that is hidden itself or seen through
   vec4 a=uVP*vec4(aA,1.),b=uVP*vec4(aB,1.);
   if(uPersp){ const float e=.03; if(a.w<e&&b.w<e) return; if(a.w<e) a=mix(a,b,(e-a.w)/(b.w-a.w)); else if(b.w<e) b=mix(b,a,(e-b.w)/(a.w-b.w)); }
   float t=float(gl_VertexID&1), s=float(gl_VertexID>>1)*2.-1.;
@@ -166,7 +169,7 @@ void main(){
   float f=1.-smoothstep(uC.z*.35,uC.z,length(vP.xy-uC.xy)); float a=(1.-s)*uShade*f; o=vec4(uInk*a,a);
 }`;
 
-const FACE_STRIDE = 24, LINE_STRIDE = 28, CHUNK = 60000;
+const FACE_STRIDE = 24, LINE_STRIDE = 32, CHUNK = 60000;
 
 class Chunk {
   constructor() { this.items = new Map(); this.verts = 0; this.dirty = true; this.box = null; }
@@ -175,7 +178,7 @@ class Chunk {
 export class Renderer {
   constructor(canvas) {
     this.canvas = canvas;
-    this.geos = new Map(); this.home = new Map(); this.slots = new Map(); this.ids = []; this.free = [];
+    this.geos = new Map(); this.sunk = new Map(); this.home = new Map(); this.slots = new Map(); this.ids = []; this.free = [];
     this.chunks = []; this.hot = null; this.dpr = 1; this.rev = 0;
     const gl = this.gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, powerPreference: 'high-performance' });
     if (!gl) throw new Error('no-webgl2');
@@ -209,17 +212,19 @@ export class Renderer {
     if (s === undefined) { s = this.free.length ? this.free.pop() : this.ids.length; this.slots.set(id, s); this.ids[s] = id; }
     return s;
   }
-  set(id, geo) {
+  /** `lines` are drawn in place of the geometry's own: per part {edge, ef, over, from}, as sunk.js has them. */
+  set(id, geo, lines = null) {
     const old = this.home.get(id);
     if (old) { old.items.delete(id); old.verts -= this.geos.get(id).parts.reduce((s, p) => s + p.pos.length / 3, 0); old.dirty = true; this.home.delete(id); }
     this.rev++;
     if (!geo) {
-      this.geos.delete(id);
+      this.geos.delete(id); this.sunk.delete(id);
       const s = this.slots.get(id);
       if (s !== undefined) { this.slots.delete(id); this.ids[s] = undefined; this.free.push(s); }
       return;
     }
     this.geos.set(id, geo);
+    if (lines) this.sunk.set(id, lines); else this.sunk.delete(id);
     const n = geo.parts.reduce((s, p) => s + p.pos.length / 3, 0);
     // Things being edited gather in small chunks, so a drag re-sends little.
     let c = this.hot;
@@ -227,7 +232,7 @@ export class Renderer {
     c.items.set(id, geo); c.verts += n; c.dirty = true;
     this.home.set(id, c); this.slot(id);
   }
-  clear() { for (const c of this.chunks) this.drop(c); this.chunks = []; this.geos.clear(); this.home.clear(); this.slots.clear(); this.ids = []; this.free = []; this.hot = null; this.rev++; }
+  clear() { for (const c of this.chunks) this.drop(c); this.chunks = []; this.geos.clear(); this.sunk.clear(); this.home.clear(); this.slots.clear(); this.ids = []; this.free = []; this.hot = null; this.rev++; }
   drop(c) { const { gl } = this; if (c.vao) { gl.deleteVertexArray(c.vao); gl.deleteVertexArray(c.lao); for (const b of c.bufs) gl.deleteBuffer(b); c.vao = null; } }
   /** Pack everything afresh when editing has left many small chunks. */
   tidy() {
@@ -248,7 +253,7 @@ export class Renderer {
   upload(c) {
     const { gl } = this;
     let nv = 0, ni = 0, ng = 0, ne = 0;
-    for (const g of c.items.values()) for (const p of g.parts) { nv += p.pos.length / 3; ni += p.idx.length; ng += p.glass.length; ne += p.edge.length / 6; }
+    for (const [id, g] of c.items) { for (const p of g.parts) { nv += p.pos.length / 3; ni += p.idx.length; ng += p.glass.length; } for (const p of this.sunk.get(id) || g.parts) ne += p.edge.length / 6; }
     const vb = new ArrayBuffer(nv * FACE_STRIDE), f = new Float32Array(vb), u = new Uint32Array(vb), idx = new Uint32Array(ni + ng), eb = new ArrayBuffer(ne * LINE_STRIDE), ef = new Float32Array(eb), eu = new Uint32Array(eb);
     const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
     let v = 0, i = 0, g2 = ni, e = 0;
@@ -256,12 +261,15 @@ export class Renderer {
       const slot = this.slots.get(id);
       for (let k = 0; k < 3; k++) { box[k] = Math.min(box[k], g.box[k]); box[k + 3] = Math.max(box[k + 3], g.box[k + 3]); }
       for (const p of g.parts) {
-        const n = p.pos.length / 3, colN = typeof p.col === 'number', flN = typeof p.fl === 'number', m = p.edge.length / 6, efN = typeof p.ef === 'number', look = p.nrm && new Uint32Array(p.nrm.buffer, p.nrm.byteOffset, n);
+        const n = p.pos.length / 3, colN = typeof p.col === 'number', flN = typeof p.fl === 'number', look = p.nrm && new Uint32Array(p.nrm.buffer, p.nrm.byteOffset, n);
         for (let k = 0; k < n; k++) { const o = (v + k) * 6, q = k * 3; f[o] = p.pos[q]; f[o + 1] = p.pos[q + 1]; f[o + 2] = p.pos[q + 2]; u[o + 3] = colN ? p.col : p.col[k]; u[o + 4] = slot | (flN ? p.fl : p.fl[k]) << 24; if (look) u[o + 5] = look[k]; }
         for (let k = 0; k < p.idx.length; k++) idx[i++] = p.idx[k] + v;
         for (let k = 0; k < p.glass.length; k++) idx[g2++] = p.glass[k] + v;
-        for (let k = 0; k < m; k++) { const o = e * 7, q = k * 6; ef[o] = p.edge[q]; ef[o + 1] = p.edge[q + 1]; ef[o + 2] = p.edge[q + 2]; ef[o + 3] = p.edge[q + 3]; ef[o + 4] = p.edge[q + 4]; ef[o + 5] = p.edge[q + 5]; eu[o + 6] = slot | (efN ? p.ef : p.ef[k]) << 24; e++; }
         v += n;
+      }
+      for (const { edge, ef: fl, over, from } of this.sunk.get(id) || g.parts) {
+        const same = typeof fl === 'number';
+        for (let k = 0, q = 0; q < edge.length; k++, e++) { const o = e * 8; for (let i = 0; i < 6; i++) ef[o + i] = edge[q++]; eu[o + 6] = slot | (same ? fl : fl[k]) << 24; eu[o + 7] = over && over[k] && this.slots.has(over[k]) ? (this.slots.get(over[k]) + 1 | from[k] << 24) >>> 0 : 0; }
       }
     }
     if (!c.vao) {
@@ -288,7 +296,7 @@ export class Renderer {
     const { gl } = this;
     gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     for (const [k, off] of [[0, 0], [1, 12]]) { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, 3, gl.FLOAT, false, LINE_STRIDE, at + off); gl.vertexAttribDivisor(k, 1); }
-    gl.enableVertexAttribArray(2); gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_INT, LINE_STRIDE, at + 24); gl.vertexAttribDivisor(2, 1);
+    for (const [k, off] of [[2, 24], [3, 28]]) { gl.enableVertexAttribArray(k); gl.vertexAttribIPointer(k, 1, gl.UNSIGNED_INT, LINE_STRIDE, at + off); gl.vertexAttribDivisor(k, 1); }
     gl.bindVertexArray(null);
   }
 
@@ -321,7 +329,7 @@ export class Renderer {
     let o = 0, v = 0, i = 0;
     s.cutSteps = [];
     for (const [, group] of [...by].sort((a, b) => a[0] - b[0])) {
-      const step = { i0: i, l0: o / 7 };
+      const step = { i0: i, l0: o / 8 };
       for (const c of group) {
         const slot = this.slots.get(c.id);
         for (const p of c.caps || []) {
@@ -330,9 +338,9 @@ export class Renderer {
           for (const t of p.tri) idx[i++] = t + v;
           v += n;
         }
-        for (const [run, w] of [[c.thin, 0.8], [c.thick, c.w]]) { const tag = (slot | Math.min(255, Math.round(w * 10)) << 24) >>> 0; for (let k = 0; k < run.length; k += 6) { for (let q = 0; q < 6; q++) lf[o + q] = run[k + q]; lu[o + 6] = tag; o += 7; } }
+        for (const [run, w] of [[c.thin, 0.8], [c.thick, c.w]]) { const tag = (slot | Math.min(255, Math.round(w * 10)) << 24) >>> 0; for (let k = 0; k < run.length; k += 6) { for (let q = 0; q < 6; q++) lf[o + q] = run[k + q]; lu[o + 6] = tag; o += 8; } }
       }
-      step.i = i - step.i0; step.l = o / 7 - step.l0;
+      step.i = i - step.i0; step.l = o / 8 - step.l0;
       s.cutSteps.push(step);
     }
     if (!s.cutVao || s.cutEpoch !== this.epoch) {
@@ -387,7 +395,7 @@ export class Renderer {
     return {
       uVP: cam.matrix(), uO: O, uState: 0, uMap: 1, uSkip: look.skip, uMode: look.mode, uCut: look.cut ? 1 : 0, uMirror: cam.mirror ? 1 : 0, uFar: look.far, uF: cam.F, uR: cam.R, uU: cam.U,
       uPaper: look.paper, uInk: look.ink, uAccent: look.accent, uSun: look.sun, uShadows: look.shadows && this.sun ? 1 : 0, uHatch: look.hatch || 0, uPoche: look.poche || 0, uPxM: cam.pxPerM(), uFade: look.fade || 0,
-      uBoxed: box ? 1 : 0, uB0: box ? sh(box) : O, uB1: box ? sh(box.slice(3)) : O, uRes: res, uPersp: cam.flat || cam.ortho ? 0 : 1, uAlpha: look.edgeAlpha ?? 1, uBias: 1, uPix: cam.fov ? 2 * Math.tan(cam.fov / 2) / (cam.h * (this.dpr || 1)) : 0, uOwn: 0, uCap: 0, uCapV: 0, uPattern: look.pattern ? 1 : 0,
+      uBoxed: box ? 1 : 0, uB0: box ? sh(box) : O, uB1: box ? sh(box.slice(3)) : O, uRes: res, uPersp: cam.flat || cam.ortho ? 0 : 1, uAlpha: look.edgeAlpha ?? 1, uBias: 1, uPix: cam.fov ? 2 * Math.tan(cam.fov / 2) / (cam.h * (this.dpr || 1)) : 0, uOwn: 0, uBare: look.mode === 3 ? 1 : 0, uEye: cam.flat ? [0, 0, -1, 0] : cam.ortho ? [...cam.F.map(v => -v), 0] : [...cam.eye, 1], uCap: 0, uCapV: 0, uPattern: look.pattern ? 1 : 0,
       uDepth: (cam.far - cam.near) / 2, uZ: [(cam.far + cam.near) / (cam.far - cam.near), -2 * cam.far * cam.near / (cam.far - cam.near)],
       uSunVP: this.sun ? this.sunMatrix(O) : undefined,
     };

@@ -48,6 +48,25 @@ test('overlapping and touching openings do not tear the wall', () => {
   near(volumeOf(geo), (15 - (1.5 + 1.4 - 0.5 + 0.7)) * 0.2, 1e-3); assert.equal(closed(geo), 0);
 });
 
+test('an opening as tall as its wall, or taller, only takes away what there is', () => {
+  const high = (z0, z1, o = {}) => { const [{ geo }] = build([{ a: [0, 0], b: [5, 0], openings: [{ s0: 1, s1: 2, z0, z1 }], ...o }]); assert.equal(closed(geo), 0, `${z0} to ${z1}`); return { v: volumeOf(geo) / 0.2, lines: geo.ef.length, top: Math.max(...geo.pos.filter((_, i) => i % 3 === 2)) }; };
+  near(high(0.5, 3).v, 15 - 2.5, 1e-3); near(high(0.5, 3.4).v, 15 - 2.5, 1e-3); near(high(0, 9).v, 15 - 3, 1e-3);
+  assert.equal(high(0.5, 3.4).lines, high(0.5, 3).lines, 'no lines above the wall'); near(high(0.5, 3.4).top, 3);
+  // Wholly above it: as if it weren't there.
+  const none = high(8, 9); near(high(3.2, 4).v, 15, 1e-3); near(high(3.2, 4).top, 3); assert.equal(high(3.2, 4).lines, none.lines);
+  // Under a sloping top, the head of one is part in and part out.
+  const slope = { top: s => 2 + 0.2 * s, z1: 3 }, one = high(0.5, 2.3, slope); near(one.v, 12.5 - (1.7 + 1.8) / 2 - 0, 0.06); near(high(0.5, 2.1, slope).v, 12.5 - 1.6, 1e-3); near(high(0.5, 2.6, slope).v, 12.5 - (1.7 + 1.9) / 2, 1e-3);
+});
+
+test('an opening may run out through the end of its wall', () => {
+  // At a corner the wall goes on past the end of its line; nothing is left standing there.
+  const at = (o, more = []) => build([{ a: [0, 0], b: [5, 0], openings: [o] }, { a: [0, 0], b: [0, 4] }, ...more])[0].geo, whole = at({ s0: 9, s1: 9.5, z0: 0, z1: 1 });
+  const low = at({ s0: -0.6, s1: 1, z0: 0, z1: 2 }), all = at({ s0: -0.6, s1: 1, z0: 0, z1: 5 }), end = at({ s0: 4, s1: 5.6, z0: 1, z1: 5 });
+  for (const g of [low, all, end]) assert.equal(closed(g), 0);
+  near(volumeOf(whole) - volumeOf(low), 1 * 0.2 * 2, 1e-3); near(volumeOf(all), 4 * 0.2 * 3, 1e-3); near(volumeOf(whole) - volumeOf(end), 1 * 0.2 * 2, 1e-3);
+  const xs = all.pos.filter((_, i) => i % 3 === 0); near(Math.min(...xs), 1);
+});
+
 test('mitred walls fill their footprints and draw no seam', () => {
   const out = build([{ a: [0, 0], b: [6, 0] }, { a: [6, 0], b: [6, 4] }, { a: [6, 4], b: [0, 4] }, { a: [0, 4], b: [0, 0] }, { a: [3, 0], b: [3, 4] }]);
   let v = 0;

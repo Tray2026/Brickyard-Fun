@@ -375,10 +375,11 @@ export async function writeIfc(doc, model, { now = new Date(), tell } = {}) {
       }
       ref = S.add('WALLSTANDARDCASE', ...head(e), at, shape(S.add('SHAPEREPRESENTATION', inAxis, text('Axis'), text('Curve2D'), [line([[0, 0], [dist(e.a, e.b), 0]])]), body(cuts.length ? 'Clipping' : 'SweptSolid', [paintItem(b, rgba)])), tag(e), '.STANDARD.');
       use(e, ref, { cls: 'WALL', kind: 'STANDARD', made: `use ${t.id}|${e.thick || ''}|2|${e.flip ? 'POSITIVE' : 'NEGATIVE'}|${L(e.flip ? -r : l)}` });
+      const holes = new Map(model.openingsOf(e, model.hosted.get(e.id) || []).map(o => [o.id, o]));
       for (const h of model.hosted.get(e.id) || []) {
-        const p = doc.typeOf(h), W = h.w || p.w, H = h.h || p.h, sill = doc.z(e.level) + (h.sill || 0) - z0, gap = 0.01;
+        const p = doc.typeOf(h), { s0, s1 } = holes.get(h.id), W = s1 - s0, H = h.h || p.h, sill = doc.z(e.level) + (h.sill || 0) - z0, gap = 0.01;
         if (!(W > 0 && H > 0)) continue;
-        const spot = [h.d, (l - r) / 2, sill], here = place(at, spot), hole = solid(S.add('RECTANGLEPROFILEDEF', '.AREA.', null, S.one('AXIS2PLACEMENT2D', P2([0, H / 2]), null), L(W), L(H)), l + r + 2 * gap, axes([0, (l + r) / 2 + gap, 0], [0, -1, 0], [1, 0, 0]));
+        const spot = [(s0 + s1) / 2, (l - r) / 2, sill], here = place(at, spot), hole = solid(S.add('RECTANGLEPROFILEDEF', '.AREA.', null, S.one('AXIS2PLACEMENT2D', P2([0, H / 2]), null), L(W), L(H)), l + r + 2 * gap, axes([0, (l + r) / 2 + gap, 0], [0, -1, 0], [1, 0, 0]));
         const cut = S.add('OPENINGELEMENT', G('hole/' + h.id), null, T('Opening ' + (h.mark || h.id)), null, null, here, shape(body('SweptSolid', [hole])), h.cat === 'opening' ? tag(h) : null, '.OPENING.');
         S.add('RELVOIDSELEMENT', G('rel/hole/' + h.id), null, null, null, ref, cut);
         if (h.cat === 'opening') { count('opening'); continue; }

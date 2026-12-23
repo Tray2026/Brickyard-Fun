@@ -2,7 +2,7 @@
 // it is styled. The document holds the view's settings; this makes them real.
 import { FlatCam, OrbitCam, V3, rayPlane } from './camera.js';
 import { CATEGORIES, UNCUT, categoryOf } from './catalog.js';
-import { slice, unseamed } from './cut.js';
+import { Seams, slice } from './cut.js';
 import { whole } from './gl.js';
 import { HOSTED } from './model.js';
 import { theme } from './theme.js';
@@ -14,7 +14,7 @@ const Z = [0, 0, 1], EDGES_ONLY = new Set(['floor', 'roof', 'ceiling', 'site']);
 const ORDER = { floor: 2, stair: 2, roof: 4, column: 5, beam: 5, door: 6, window: 6, opening: 6, ceiling: 1, site: 0 };
 
 export class Pane {
-  constructor(app, viewId) { this.app = app; this.state = { rev: 0 }; this.cuts = new Map(); this.rect = { x: 0, y: 0, w: 100, h: 100 }; this.show(viewId); }
+  constructor(app, viewId) { this.app = app; this.state = { rev: 0 }; this.cuts = new Map(); this.seams = new Seams(); this.rect = { x: 0, y: 0, w: 100, h: 100 }; this.show(viewId); }
   get view() { const v = this.app.doc.get(this.viewId) || this.lastView; return this.override ? { ...v, ...this.override } : v; }
   get kind() { return this.view.kind; }
   get flat() { return this.cam.flat; }
@@ -33,6 +33,7 @@ export class Pane {
   setup() {
     const { doc } = this.app, v = this.view, old = this.cam, box = this.app.main || [-5, -5, 0, 5, 5, 3];
     let cam;
+    this.span = null; // how wide a section is; nothing else has an end to its sides
     if (v.kind === '3d') cam = old instanceof OrbitCam ? old : new OrbitCam();
     else {
       const z = doc.z(v.level);
@@ -50,7 +51,7 @@ export class Pane {
         }
         const R = V3.cross(F, Z);
         this.cutAt = V3.dot(O, F); cam = new FlatCam(R, Z, F, O);
-        if (v.kind === 'section') { const e = V3.dot([v.b[0] - v.a[0], v.b[1] - v.a[1], 0], R); this.span = [Math.min(0, e), Math.max(0, e)]; } else this.span = null;
+        if (v.kind === 'section') { const e = V3.dot([v.b[0] - v.a[0], v.b[1] - v.a[1], 0], R); this.span = [Math.min(0, e), Math.max(0, e)]; }
       }
       cam.near = 0; cam.far = Math.max(60, this.far > 1e5 ? 0 : this.far, Math.hypot(box[3] - box[0], box[4] - box[1], box[5] - box[2]) * 3 + 80);
       if (old instanceof FlatCam) cam.load(old.save());
@@ -133,23 +134,24 @@ export class Pane {
   recut(ids, gone = []) {
     const { app } = this, { doc, model } = app;
     if (!this.flat) return;
-    if (!ids) { this.cuts.clear(); ids = model.geo.keys(); }
+    if (!ids) { this.cuts.clear(); this.seams.clear(); ids = model.geo.keys(); }
     const { R, U, F } = this.cam, plan = this.isPlan, c = V3.dot(this.cam.O, F), skip = plan ? 1 : 2, coarse = this.view.detail === 'coarse';
-    for (const id of gone) this.cuts.delete(id);
+    for (const id of gone) { this.cuts.delete(id); this.seams.drop(id); }
     for (const id of ids) {
-      this.cuts.delete(id);
+      this.cuts.delete(id); this.seams.drop(id);
       const g = model.geo.get(id), e = doc.get(id);
       if (!g || !e || g.room) continue;
       const cat = categoryOf(e, doc);
       if (UNCUT.has(cat) || e.rough === 'veil') continue;
       const [lo, hi] = this.depthOf(g.box);
       if (lo >= 0 || hi <= 0) continue;
-      const cut = slice(g, F, c + 1e-5, R, U, skip);
-      if (e.cat === 'wall' && plan) { const z = this.cutAt; cut.thick = unseamed(cut.thick, (model.near.get(id) || []).filter(f => f.z0 < z && f.z1 > z)); }
+      const cut = slice(g, F, c + 1e-5, R, U, skip, model.beds(e, g));
       if (coarse) cut.thin = [];
-      const t = doc.typeOf(e);
-      this.cuts.set(id, { id, w: CATEGORIES[cat]?.w || 1.6, z: t.site ? 0 : e.cat === 'wall' ? (t.use === 'exterior' ? 3 : 1) : ORDER[cat] ?? 3, ...cut });
+      const t = doc.typeOf(e), one = { id, w: CATEGORIES[cat]?.w || 1.6, z: t.site ? 0 : e.cat === 'wall' ? (t.use === 'exterior' ? 3 : 1) : ORDER[cat] ?? 3, ...cut };
+      this.cuts.set(id, one);
+      if (e.cat === 'wall' && plan && !(g.came && t.kind === 'curtain')) this.seams.add(id, one, !g.came && model.footAt(e, this.cutAt)); // the frame of a glass front from a file stands in a wall, and is no part of it
     }
+    this.seams.sew();
   }
   pushCuts() {
     const { doc, temp } = this.app, hidden = new Set(this.view.hidden || []);

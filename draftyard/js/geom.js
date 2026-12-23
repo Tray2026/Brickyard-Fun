@@ -152,6 +152,19 @@ export function triangulate(poly, holes = []) {
   return { pts, tri };
 }
 
+/** The part of a flat, convex shape, in a plan or in space, on the side of a line or plane where n·p >= c. */
+export function half(pts, [x, y, z = 0], c) {
+  const h = p => x * p[0] + y * p[1] + (z && z * p[2]) - c, out = [];
+  let p = pts[pts.length - 1], dp = p && h(p);
+  for (const q of pts) {
+    const dq = h(q);
+    if (dp >= 0 !== dq >= 0) { const t = dp / (dp - dq), from = p; out.push(q.map((v, k) => from[k] + (v - from[k]) * t)); }
+    if (dq >= 0) out.push(q);
+    p = q; dp = dq;
+  }
+  return out;
+}
+
 /** The part of segment ab inside a convex ring grown by `grow`: [t0, t1] or null. */
 export function clipConvex(a, b, ring, grow = 0) {
   let t0 = 0, t1 = 1;
