@@ -28,15 +28,15 @@ const GROUPS = [
   ['planting', 'Planting'], ['entourage', 'Entourage'], ['site', 'Site|Site: Pads|Parking|Topography|Toposolid|Roads|Hardscape'], ['generic', 'Generic Models|Mass|Assemblies|Signage|Temporary Structures|Vertical Circulation'],
 ];
 const table = list => new Map(list.flatMap(([ours, theirs]) => theirs.split('|').map(n => [n, ours])));
-const KIND = table(KINDS), GROUP = table(GROUPS);
+export const KIND = table(KINDS), GROUP = table(GROUPS);
 // For when the file doesn't name the category.
 const IFC_KIND = { IFCWALL: 'wall', IFCWALLSTANDARDCASE: 'wall', IFCCURTAINWALL: 'wall', IFCDOOR: 'door', IFCWINDOW: 'window', IFCSLAB: 'floor', IFCROOF: 'roof', IFCCOVERING: 'ceiling', IFCCOLUMN: 'column', IFCBEAM: 'beam', IFCSTAIR: 'stair', IFCSTAIRFLIGHT: 'stair', IFCRAILING: 'railing', IFCSPACE: 'room' };
 const IFC_GROUP = [[/^IFCRAMP/, 'ramp'], [/^IFC(MEMBER|PLATE)$/, 'wall'], [/^IFC(FOOTING|PILE)$/, 'foundation'], [/^IFC(REINFORC|TENDON)/, 'rebar'], [/^IFC(SYSTEM)?FURN/, 'furniture'], [/^IFCSANITARY/, 'plumbing'], [/^IFC(LIGHT|LAMP)/, 'lighting'], [/^IFC(DUCT|PIPE|CABLE|FLOW|AIRTERM|FIRESUPP|VALVE|DAMPER)/, 'mep'], [/^IFCGEOGRAPHIC/, 'planting'], [/^IFC(ELECTRIC|ALARM|OUTLET|TRANSPORT|UNITARY|PUMP|BOILER|TANK|COMMUN|AUDIO)/, 'equipment']];
 
 const HATCH = [[/brick/i, 1], [/cmu|masonry unit|block/i, 2], [/insul|batt|mineral wool/i, 3], [/ceramic|porcelain|quarry tile|mosaic|floor tile|wall tile/i, 10], [/shingle|slate|roof(ing)?\b.*tile|clay tile/i, 8], [/standing seam/i, 11], [/siding|clapboard|weatherboard|cladding/i, 7], [/concrete|screed|mortar|grout|cement(?!.*board)/i, 4], [/pav(er|ing)|cobble|flagstone/i, 12], [/parquet|hardwood|floorboard|wood floor/i, 9], [/earth|soil|grass|gravel|topsoil|\bsand\b/i, 6], [/wood|timber|lumber|plywood|\bosb\b|\bmdf\b|\boak\b|\bpine\b|cherry|walnut|birch|maple|mahogany|cedar|spruce|joist|rafter/i, 5]];
-const hatchOf = name => HATCH.find(([re]) => re.test(name))?.[1] || 0;
+export const hatchOf = name => HATCH.find(([re]) => re.test(name))?.[1] || 0;
 // What stands in where the file gives a thing no material.
-const PLAIN = { wall: 'White paint', door: 'White paint', window: 'Glass', floor: 'Concrete', ceiling: 'Plasterboard', roof: 'Roof membrane', column: 'Concrete', beam: 'Steel', stair: 'Concrete', railing: 'Aluminium, dark', furniture: 'Oak', casework: 'Cabinet', plumbing: 'Ceramic', lighting: 'Aluminium', equipment: 'Aluminium', mep: 'Aluminium', planting: 'Foliage', foundation: 'Concrete', ramp: 'Concrete', rebar: 'Steel', site: 'Paving' };
+export const PLAIN = { wall: 'White paint', door: 'White paint', window: 'Glass', floor: 'Concrete', ceiling: 'Plasterboard', roof: 'Roof membrane', column: 'Concrete', beam: 'Steel', stair: 'Concrete', railing: 'Aluminium, dark', furniture: 'Oak', casework: 'Cabinet', plumbing: 'Ceramic', lighting: 'Aluminium', equipment: 'Aluminium', mep: 'Aluminium', planting: 'Foliage', foundation: 'Concrete', ramp: 'Concrete', rebar: 'Steel', site: 'Paving' };
 
 // Revit's own panel for a gap in a curtain wall, in the languages it comes in.
 const EMPTY = /empty|leer|\bvide\b|vac[ií]o|vazio|vuoto|pust[yá]|prázdn|пуст|空|빈 /i;

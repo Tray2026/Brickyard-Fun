@@ -2,7 +2,9 @@
 // account of what came across.
 import { CATEGORIES } from '../catalog.js';
 import { Doc } from '../doc.js';
+import { HOSTED } from '../model.js';
 import { h, plural } from '../ui/dom.js';
+import { addFamily, cannotPlace } from './family.js';
 
 const STAGES = {
   fetch: ['Getting the Revit reader', 0, 0.06], open: ['Opening the file', 0.06, 0.08],
@@ -18,29 +20,31 @@ export function cannotRead(W = globalThis.WebAssembly) {
   return W.validate(new Uint8Array(PROBE)) ? null : 'This browser is too old to read Revit files. It takes Safari 16.4 or later (iPadOS 16.4, from 2023), or Chrome, Edge or Firefox from 2021 on.';
 }
 
+const keyFor = n => 'rvt' + Date.now().toString(36) + (n ? '-' + n : '');
+const refuse = (name, no, dialog) => dialog('Can’t read ' + name, h('p', no), [{ label: 'OK', primary: true }], { cls: 'small' });
+
 export async function importRevit(ui, file, { progress, dialog, note }) {
   const no = cannotRead();
-  if (no) { dialog('Can’t read ' + file.name, h('p', no), [{ label: 'OK', primary: true }], { cls: 'small' }); return; }
-  const { app } = ui, key = 'rvt' + Date.now().toString(36);
+  if (no) { refuse(file.name, no, dialog); return; }
+  const { app } = ui, key = keyFor();
   let worker, stop, picture = null, looked;
   const wait = progress('Opening ' + file.name, () => { worker?.terminate(); stop(null); });
   wait.set('Getting the Revit reader');
   let far = 0;
   const said = await new Promise((done, fail) => {
     stop = done;
-    worker = new Worker(new URL('./rvt-worker.js', import.meta.url), { type: 'module' });
-    worker.onerror = e => { e.preventDefault(); fail(new Error(e.message || 'The Revit reader could not start in this browser.')); };
+    worker = start(fail);
     worker.onmessage = ({ data: m }) => {
       if (m.type === 'step') { const [text, a, b] = STAGES[m.stage] || STAGES['element-decode']; far = Math.max(far, m.total ? a + (b - a) * Math.min(1, m.done / m.total) : a); wait.set(text, far); }
       else if (m.type === 'info') { if (m.preview) looked = pictureOf(m.preview).then(src => { if (!src) return; picture = src; wait.show(h('img.filepic', { src, alt: 'The picture Revit saved in the file' })); }); }
       else done(m);
     };
-    worker.postMessage({ file, name: file.name, key, units: app.prefs.units, wasm: new URL('../../rvt/rvt_bg.wasm', import.meta.url).href });
+    ask(worker, file, key, app.prefs.units);
   }).catch(e => ({ type: 'failed', message: e.message }));
   worker.terminate();
   await looked;
   if (!said) { wait.done(); return; }
-  if (said.type === 'family') { wait.done(); familyCard(file, said.info, picture, dialog); return; }
+  if (said.type === 'family') { wait.done(); await oneFamily(ui, file, said, picture, { dialog, note }); return; }
   if (said.type === 'failed') { wait.done(); failed(file, said, picture, dialog); return; }
   const n = Object.values(said.report.counts).reduce((a, b) => a + b, 0);
   if (!n) { wait.done(); nothing(file, said.report, picture, dialog); return; }
@@ -53,6 +57,68 @@ export async function importRevit(ui, file, { progress, dialog, note }) {
     ui.start(doc, { source: file.name, report: said.report, start: said.start }, undefined, true);
   } finally { wait.done(); if (picture) URL.revokeObjectURL(picture); }
   note(`${said.report.version ? 'Revit ' + said.report.version + ': ' : ''}${top(said.report.counts, 3)}`, { label: 'What came across', run: () => ui.report() });
+}
+
+function start(fail) {
+  const worker = new Worker(new URL('./rvt-worker.js', import.meta.url), { type: 'module' });
+  worker.onerror = e => { e.preventDefault(); fail(new Error(e.message || 'The Revit reader could not start in this browser.')); };
+  return worker;
+}
+const ask = (worker, file, key, units) => worker.postMessage({ file, name: file.name, key, units, wasm: new URL('../../rvt/rvt_bg.wasm', import.meta.url).href });
+
+// ---- Families ----
+
+/** Load family files into the open project, and get ready to place the last of them. */
+export async function loadFamilies(ui, files, { progress, dialog, note }) {
+  const no = cannotRead(), { app } = ui;
+  if (no) { refuse(files[0].name, no, dialog); return; }
+  let worker, stop, gone = false, fail;
+  const wait = progress(files.length > 1 ? `Loading ${files.length} families` : 'Loading ' + files[0].name, () => { gone = true; worker?.terminate(); stop?.(null); }), got = [], bad = [];
+  wait.set('Getting the Revit reader');
+  for (const [i, file] of files.entries()) {
+    if (gone) break;
+    const said = await new Promise((done, no) => {
+      stop = done; fail = no;
+      worker ||= start(e => { worker = null; fail(e); });
+      worker.onmessage = ({ data: m }) => { if (m.type === 'step') wait.set(m.stage === 'fetch' && !i ? STAGES.fetch[0] : 'Reading ' + file.name, (i + (m.stage === 'fetch' ? 0 : 0.5)) / files.length); else if (m.type !== 'info') done(m); };
+      ask(worker, file, keyFor(i), app.prefs.units);
+    }).catch(e => ({ type: 'failed', message: e.message }));
+    if (!said) break;
+    const why = said.type === 'done' ? 'It is a project, not a family. Open it by itself.' : said.type === 'failed' ? 'It couldn’t be read. It may be damaged, or not finished downloading.' : cannotPlace(said);
+    if (why) bad.push([file.name, why]); else got.push({ name: file.name, ...said });
+  }
+  worker?.terminate(); wait.done();
+  if (gone) return;
+  place(ui, got, bad, { dialog, note });
+}
+
+/** A family opened by itself: into the open project, or into a new one. */
+async function oneFamily(ui, file, said, picture, { dialog, note }) {
+  const why = cannotPlace(said);
+  if (why) { familyCard(file, said.info, why, picture, dialog); return; }
+  const go = () => place(ui, [{ name: file.name, ...said }], [], { dialog, note });
+  if (ui.app.doc && !ui.atHome) { go(); return; }
+  const n = said.said.types.length;
+  dialog(file.name, [about(said.info, picture), h('p', `This is a Revit family${n > 1 ? ` with ${n} types` : ''}: one component to place in a building. Start a project with it, or open one of yours first and load it there.`)], [{ label: 'Cancel' }, { label: 'New project with it', primary: true, run: () => ui.newProject(go) }], { cls: 'small' });
+}
+
+function place(ui, got, bad, { dialog, note }) {
+  const { app } = ui, made = [];
+  app.tool?.drop();
+  if (got.length) app.edit(got.length > 1 ? 'Load families' : 'Load family', () => {
+    for (const f of got) {
+      const { doc } = app, had = doc.next;
+      try { made.push(addFamily(doc, f)); } catch (e) { console.error(e); for (let i = had; i < doc.next; i++) if (doc.has(i)) doc.remove(i); doc.blobs.delete(f.key); bad.push([f.name, e.message]); }
+    }
+  });
+  const last = made.at(-1), types = made.reduce((s, m) => s + m.ids.length, 0);
+  if (last) {
+    app.types[last.of] = last.first;
+    if (!app.active.table) app.run(last.of);
+    const what = made.length > 1 ? `${plural(made.length, 'family', 'families')} loaded with ${plural(types, 'type')}` : `${last.name} ${last.again ? 'loaded again' : 'loaded'}${types > 1 ? ` with ${types} types` : ''}`;
+    if (!bad.length) note(`${what}. ${app.active.table ? 'Open a plan to place it' : HOSTED.has(last.of) ? 'Tap a wall to place it' : 'Tap to place it'}`);
+  }
+  if (bad.length) dialog(made.length ? 'Some families weren’t loaded' : bad.length > 1 ? 'These can’t be loaded' : 'Can’t load ' + bad[0][0], [made.length > 0 && h('p', `${plural(made.length, 'family', 'families')} loaded and ready to place.`), bad.length > 1 || made.length ? h('ul', bad.map(([n, w]) => h('li', h('b', n), ': ' + w))) : h('p', bad[0][1])], [{ label: 'OK', primary: true }], { cls: 'small' });
 }
 
 /** The address of the picture Revit saved in the file, or null if there's nothing on it. */
@@ -81,10 +147,10 @@ function failed(file, { message, info }, picture, dialog) {
 function nothing(file, r, picture, dialog) {
   dialog('Nothing to show in ' + file.name, [about(r, picture), h('p', r.shapeless ? `The file opened and ${plural(r.shapeless, 'item')} ${r.shapeless === 1 ? 'was' : 'were'} found in it, but none with a shape that can be read.` : 'The file opened, but no walls, floors or other building elements were found in it. It may be an empty template, or hold only drawings and links.')], [{ label: 'OK', primary: true }], { cls: 'small' });
 }
-/** Families hold one component. Their shape isn't read, but what they are is worth seeing. */
-function familyCard(file, info, picture, dialog) {
+/** A family that can't be placed: why, and what is in it. */
+function familyCard(file, info, why, picture, dialog) {
   const cats = (info.categories || []).filter(c => !/^adsk|revit:/i.test(c)), types = info.types || [];
-  dialog(file.name, [about(info, picture), h('p', `This is a Revit family${cats.length ? ': ' + cats[cats.length - 1] : ''}, one component rather than a building. Draftyard can show what is in it but can’t bring its shape in. Open a project (.rvt) that uses it to see it in place.`),
+  dialog(file.name, [about(info, picture), h('p', `This is a Revit family${cats.length ? ': ' + cats[cats.length - 1] : ''}, and it can’t be loaded. ${why}`),
     types.length > 0 && h('h3', plural(types.length, 'type')), types.length > 0 && h('div.famtypes', types.slice(0, 200).map(t => h('details', h('summary', t.name || 'Type'), h('dl', (t.params || []).filter(p => p.value !== undefined && p.value !== null && p.value !== '').map(p => [h('dt', p.display_name || p.name), h('dd', String(p.value?.value ?? p.value) + (p.units ? ' ' + p.units : ''))])))))], [{ label: 'OK', primary: true }], { wide: 520 });
 }
 

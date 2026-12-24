@@ -22,7 +22,7 @@ try {
   hot?.snapshot?.(() => ({ open: ui.atHome ? null : ui.id }));
   if (hot?.ready) hot.ready(back); else back(hot?.data);
   // Double-clicking a .rvt or .draftyard file, where Draftyard is installed as an app.
-  window.launchQueue?.setConsumer(async p => { if (p.files?.length) ui.openFile(await p.files[0].getFile()); });
+  window.launchQueue?.setConsumer(async p => { const l = await Promise.all((p.files || []).map(f => f.getFile())); if (l.length > 1 && l.every(f => /\.rfa$/i.test(f.name))) ui.loadFamilies(l); else if (l.length) ui.openFile(l[0]); });
   if ('serviceWorker' in navigator && window.top === window && (location.protocol === 'https:' || q.has('offline'))) offline(ui);
 } catch (e) {
   console.error(e);

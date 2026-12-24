@@ -115,7 +115,7 @@ export class UI {
     try { const s = await store.load(id), doc = Doc.from(s.saved.doc); doc.blobs = s.blobs; this.start(doc, { ...s.saved.meta, ui: s.saved.ui }, id); this.wasSaved = id; this.app.emit('saved', 'Saved'); } catch (e) { note(e.message, null, { bad: true }); }
   }
   sample() { const doc = new Doc(), m = sampleHouse(doc, this.app.prefs.units || P.guessUnits()); doc.seen.clear(); this.start(doc, { start: m.v3 }); }
-  newProject() {
+  newProject(then) {
     const { app } = this, o = { name: '', units: app.prefs.units || P.guessUnits(), floors: 2, high: null }, box = h('div', { style: { display: 'grid', gap: '6px' } });
     const draw = () => { const high = o.high ?? (U.imperial(o.units) ? 3.048 : 3); box.replaceChildren(...[{ kind: 'text', label: 'Name', value: o.name, empty: 'Untitled project', set: v => { o.name = v; } }, { kind: 'select', label: 'Units', value: o.units, options: Object.entries(U.LENGTHS), set: v => { o.units = v; o.high = null; draw(); } }, { kind: 'number', label: 'Floors', value: o.floors, min: 1, max: 60, set: v => { o.floors = Math.round(v); } }].map(d => row(app, d)), h('div.row', h('span.name', 'Floor to floor'), control({ doc: { units: o.units } }, { kind: 'length', label: 'Floor to floor', value: high, min: 1.5, set: v => { o.high = v; } }))); };
     draw();
@@ -125,6 +125,7 @@ export class UI {
       const m = seed(doc, { units: o.units, name: o.name.trim() || 'Untitled project', levels });
       doc.seen.clear();
       this.start(doc, { start: m.start });
+      if (typeof then === 'function') { then(); return; }
       app.run('wall');
       note('Start with some walls. They join up by themselves');
     } }], { cls: 'small' });
@@ -135,17 +136,35 @@ export class UI {
     try {
       const head = new Uint8Array(await file.slice(0, 64).arrayBuffer()), kind = kindOf(head, file.name);
       if (kind === 'revit') { await this.openRevit(file); return; }
-      if (kind === 'zip') { const inner = await this.fromZip(file); if (inner !== undefined) { if (inner) await this.openFile(inner); return; } }
+      if (kind === 'zip') { const inner = await this.fromZip(file); if (inner !== undefined) { if (Array.isArray(inner)) await this.loadFamilies(inner); else if (inner) await this.openFile(inner); return; } }
       if (kind !== 'draftyard') { dialog('Can’t open ' + file.name, h('p', WHAT_IT_IS[kind]), [{ label: 'OK', primary: true }], { cls: 'small' }); return; }
       await this.save(true);
       const p = await unpack(new Uint8Array(await file.arrayBuffer()));
       this.start(p.doc, { ...p.meta, ui: p.ui }, undefined, true);
     } catch (e) { console.error(e); dialog('Can’t open ' + file.name, h('p', e.message || String(e)), [{ label: 'OK', primary: true }], { cls: 'small' }); }
   }
-  /** The file to open in a zip: undefined if it has none, null if they changed their mind. */
+  /** Bring Revit families (.rfa) into this project, on their own or in zips. */
+  async loadFamilies(files) {
+    files = files || await choose(true);
+    if (!files?.length) return;
+    const all = [], odd = [];
+    try {
+      for (const f of files) {
+        const kind = kindOf(new Uint8Array(await f.slice(0, 64).arrayBuffer()), f.name);
+        if (kind === 'revit') all.push(f);
+        else if (kind === 'zip') { const { unzip } = await import('../io/zip.js'), l = (await unzip(f)).filter(x => /\.rfa$/i.test(x.name)); for (const x of l) all.push(await x.open()); if (!l.length) odd.push(f.name); } else odd.push(f.name);
+      }
+    } catch (e) { dialog('Can’t load that', h('p', e.message || String(e)), [{ label: 'OK', primary: true }], { cls: 'small' }); return; }
+    if (!all.length) { dialog('No families there', h('p', `${odd.length > 1 ? 'None of these is' : odd[0] + ' isn’t'} a Revit family. Families are files ending in .rfa, on their own or in a zip.`), [{ label: 'OK', primary: true }], { cls: 'small' }); return; }
+    if (all.length === 1 && this.atHome) { await this.openRevit(all[0]); return; }
+    const go = async () => { const { loadFamilies } = await import('../io/rvt.js'); await loadFamilies(this, all, { progress, dialog, note }); };
+    if (this.atHome || !this.app.doc) this.newProject(go); else await go();
+  }
+  /** The file to open in a zip, or all of them if they are families: undefined if it has none, null if they changed their mind. */
   async fromZip(file) {
     const { unzip, worthOpening } = await import('../io/zip.js'), list = worthOpening(await unzip(file));
     if (!list.length) return undefined;
+    if (list.length > 1 && list.every(f => /\.rfa$/i.test(f.name))) return Promise.all(list.map(f => f.open()));
     const it = list.length === 1 ? list[0] : await askWhich('Open which file?', list.map(f => [f, f.name, f.size > 1e6 ? Math.round(f.size / 1e6) + ' MB' : Math.ceil(f.size / 1e3) + ' KB']));
     if (!it) return null;
     const wait = progress('Unpacking ' + it.name);
@@ -169,7 +188,7 @@ export class UI {
     addEventListener('dragenter', e => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { deep++; document.body.classList.add('dropping'); } });
     addEventListener('dragleave', () => { if (deep && !--deep) document.body.classList.remove('dropping'); });
     addEventListener('dragover', e => { if (deep) e.preventDefault(); });
-    addEventListener('drop', e => { e.preventDefault(); deep = 0; document.body.classList.remove('dropping'); const f = e.dataTransfer?.files?.[0]; if (f) this.openFile(f); });
+    addEventListener('drop', e => { e.preventDefault(); deep = 0; document.body.classList.remove('dropping'); const l = [...(e.dataTransfer?.files || [])]; if (l.length > 1 && l.every(f => /\.rfa$/i.test(f.name))) this.loadFamilies(l); else if (l[0]) this.openFile(l[0]); });
   }
 
   // ---- Dialogs ----

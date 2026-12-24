@@ -5,6 +5,7 @@
 //! finds the edges a drawing shows, and hands the result to JavaScript.
 
 pub mod data;
+pub mod family;
 pub mod mesh;
 pub mod outward;
 pub mod pieces;
@@ -140,6 +141,17 @@ impl RvtFile {
         self.run = Some(run);
         PROGRESS.with(|p| *p.borrow_mut() = None);
         Ok(())
+    }
+
+    /// Read a family file: its types, and its solids as they stand at the size
+    /// of one of them. The arrays below then hold those.
+    pub fn family(&mut self) -> Result<String, JsError> {
+        let _ = REFINE.set(thin::refine);
+        let read = family::read(&mut self.file);
+        thin::forget();
+        let (said, mesh) = read.map_err(fail)?;
+        self.mesh = mesh;
+        Ok(said.to_string())
     }
 
     /// Elements, storeys, materials and layers, as JSON.

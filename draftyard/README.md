@@ -21,7 +21,6 @@ much comes across depends on the version that saved the file:
 | Revit 2008–2014 | Experimental. Walls, floors, rooms and levels should come across, but many other things only as a box of the right size. Draftyard draws doors, windows, trees and lights of its own where it can tell what a box stands for |
 | Revit 2026–2027 | Experimental |
 | Before 2008 | Not read |
-| Families (`.rfa`) | What is in them is listed, but their shape isn't read |
 
 It has been tried with real projects saved by Revit 2015 to 2020 and 2023 to 2025, and with one very
 small file from 2022. The other versions haven't been tried.
@@ -40,6 +39,20 @@ Shapes modelled in place can be moved, turned and copied, but not reshaped.
 
 Only Revit can write `.rvt` files. To take work back to Revit, use File → Export IFC for Revit and
 open or link the IFC there.
+
+## Loading Revit families
+
+Load family (Architecture tab, File menu, or the foot of the door, window, component and column pickers)
+brings `.rfa` files into the open project, several at once or in a zip. Doors and windows then go in walls
+and everything else stands on a level, with the family's types, materials and, where it has one, its plan
+symbol. Loading a family again updates what is already placed.
+
+- A family file keeps the shape of one size only. Types of other sizes are that shape stretched: frames
+  and edges keep their width, the middle gives. Edit type says which. Formulas and other parameters of the
+  family don't run here.
+- Families from Revit 2014 and later are read. It has been tried with doors, windows and generic models
+  from 2014, 2015, 2018 and 2020; not with furniture, nor with families saved by 2021 or later.
+- Beams and other families drawn along a line, profiles, tags, title blocks and detail items can't be loaded.
 
 ## Working on it
 

@@ -4,14 +4,17 @@ import { toProject, unitsOf } from './rvt-map.js';
 
 const step = (stage, done = null, total = null) => postMessage({ type: 'step', stage, done, total });
 
+let ready = false;
 /** The reader itself, saying how much of it has arrived. */
 async function reader(url) {
+  if (ready) return;
   const r = await fetch(url);
   if (!r.ok) throw new Error('Could not get the Revit reader. Check your connection and try again.');
   const total = +r.headers.get('Content-Length') || 7.6e6, zipped = r.headers.get('Content-Encoding');
   let got = 0;
   const body = r.body.pipeThrough(new TransformStream({ transform(chunk, c) { got += chunk.length; step('fetch', zipped ? null : Math.min(got, total), total); c.enqueue(chunk); } }));
   await init({ module_or_path: new Response(body, { headers: { 'Content-Type': 'application/wasm' } }) });
+  ready = true;
 }
 
 onmessage = async ({ data: { file, name, key, units, wasm } }) => {
@@ -25,7 +28,7 @@ onmessage = async ({ data: { file, name, key, units, wasm } }) => {
     info = JSON.parse(f.info());
     const pic = f.preview();
     postMessage({ type: 'info', info, preview: pic || null });
-    if (/\.(rfa|rft)$/i.test(name) || info.types?.length) { postMessage({ type: 'family', info }); return; }
+    if (/\.(rfa|rft)$/i.test(name) || info.types?.length) { family(f, info, key); return; }
     // From 2015 to 2022 most shapes come only from the meshes Revit saved for its own views.
     const all = info.version >= 2015 && info.version <= 2022;
     f.convert(step, all);
@@ -41,6 +44,16 @@ onmessage = async ({ data: { file, name, key, units, wasm } }) => {
     postMessage({ type: 'failed', message: String(e?.message || e), info });
   }
 };
+
+/** A family: what it says of itself and its solids, or no more than its name and types if they can't be read. */
+function family(f, info, key) {
+  step('meshes');
+  let said = null;
+  try { said = JSON.parse(f.family()); } catch (e) { console.warn(e); }
+  const got = said ? { pos: f.positions(), nrm: f.normals(), idx: f.indices(), edge: f.edges(), parts: f.parts() } : {};
+  f.free();
+  postMessage({ type: 'family', info, said, key, ...got }, Object.values(got).map(a => a.buffer));
+}
 
 /** What is worth telling someone about the import, small enough to keep with the project. */
 function summary(name, info, r, p, all) {

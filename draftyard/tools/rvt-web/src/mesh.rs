@@ -40,7 +40,7 @@ impl Hasher for Quick {
 pub type Map<K, V> = HashMap<K, V, BuildHasherDefault<Quick>>;
 pub type Set<K> = HashSet<K, BuildHasherDefault<Quick>>;
 
-const FT: f64 = 0.3048;
+pub(crate) const FT: f64 = 0.3048;
 pub(crate) type V3 = [f64; 3];
 
 pub(crate) fn sub(a: V3, b: V3) -> V3 {
@@ -1040,6 +1040,30 @@ pub struct Meshes {
     pub materials: Vec<(String, bool)>,
 }
 
+impl Meshes {
+    /// Put one more part after the others.
+    pub(crate) fn add(&mut self, Body { tri, looks, edges }: &Body, entity: usize, rgba: u32, material: u32, closed: bool) {
+        let (v0, i0, e0) = (self.pos.len() / 3, self.idx.len(), self.edges.len() / 3);
+        for p in &tri.v {
+            self.pos.extend(p.map(|c| (c * FT) as f32));
+        }
+        for n in looks {
+            let [x, y, z] = n.map(|c| (c * 127.0).round() as i8);
+            self.nrm.extend([x, y, z, if *n == [0.0; 3] { 0 } else { 127 }]);
+        }
+        for t in &tri.t {
+            self.idx.extend_from_slice(t);
+        }
+        for e in edges {
+            for p in e {
+                self.edges.extend(p.map(|c| (c * FT) as f32));
+            }
+        }
+        let [entity, v0, v, i0, i, e0, e] = [entity, v0, tri.v.len(), i0, tri.t.len() * 3, e0, edges.len() * 2].map(|n| n as u32);
+        self.parts.extend([entity, v0, v, i0, i, rgba, e0, e, material, u32::from(!closed)]);
+    }
+}
+
 /// glTF colours are linear; the app stores screen colours.
 fn srgb(c: f32) -> f32 {
     if c <= 0.003_130_8 {
@@ -1051,8 +1075,8 @@ fn srgb(c: f32) -> f32 {
 
 /// A piece of a body.
 #[derive(Default)]
-struct Body {
-    tri: Tri,
+pub(crate) struct Body {
+    pub(crate) tri: Tri,
     /// Which way its surface looks at each point, or nothing where it is flat.
     looks: Vec<V3>,
     /// The lines a drawing of it shows.
@@ -1224,7 +1248,7 @@ const PLENTY: usize = 300;
 /// The body with these points and faces, a piece at a time and the right way
 /// out, and whether it closes. If it is `whole` its lines are worked out, and
 /// what no one would see is left out; one to be cut must wait for that.
-fn shaped(
+pub(crate) fn shaped(
     pieces: usize,
     read: &[[f32; 3]],
     faces: &[(usize, [u32; 3])],
@@ -1513,8 +1537,8 @@ pub fn build(model: &IfcModel, step: &mut dyn FnMut(usize, usize)) -> Meshes {
                 (bodies.collect(), shape.closed)
             }
         };
-        for (Body { tri: body, looks, edges }, prim) in bodies.iter().zip(prims) {
-            if body.t.is_empty() {
+        for (body, prim) in bodies.iter().zip(prims) {
+            if body.tri.t.is_empty() {
                 continue;
             }
             let rgba = prim
@@ -1531,39 +1555,7 @@ pub fn build(model: &IfcModel, step: &mut dyn FnMut(usize, usize)) -> Meshes {
                 | byte(rgba[1], true) << 8
                 | byte(rgba[2], true) << 16
                 | byte(rgba[3], false) << 24;
-            let v0 = out.pos.len() / 3;
-            let i0 = out.idx.len();
-            let e0 = out.edges.len() / 3;
-            for p in &body.v {
-                out.pos.extend(p.map(|c| (c * FT) as f32));
-            }
-            for n in looks {
-                let [x, y, z] = n.map(|c| (c * 127.0).round() as i8);
-                out.nrm.extend([x, y, z, if *n == [0.0; 3] { 0 } else { 127 }]);
-            }
-            for t in &body.t {
-                out.idx.extend_from_slice(t);
-            }
-            for e in edges {
-                for p in e {
-                    out.edges.extend(p.map(|c| (c * FT) as f32));
-                }
-            }
-            out.parts.extend(
-                [
-                    extras.entity_index,
-                    v0,
-                    body.v.len(),
-                    i0,
-                    body.t.len() * 3,
-                    rgba as usize,
-                    e0,
-                    edges.len() * 2,
-                    prim.material.unwrap_or(u32::MAX as usize),
-                    usize::from(!closed),
-                ]
-                .map(|n| n as u32),
-            );
+            out.add(body, extras.entity_index, rgba, prim.material.map_or(u32::MAX, |m| m as u32), closed);
         }
     }
     step(total, total);

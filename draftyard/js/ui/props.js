@@ -204,7 +204,7 @@ export function pickType(app, at, { of, filter = () => true, value, set }) {
   const { doc } = app, all = doc.types(of).filter(filter), lines = LAYERED.has(of) && !all.every(t => t.kind === 'curtain'), find = h('input', { type: 'search', placeholder: 'Search types', 'aria-label': 'Search types' }), list = h('div.pick');
   let shut = null;
   const card = t => h('button', { type: 'button', class: t.id === value ? 'on' : '', onclick: () => { shut(); set(t.id); } }, thumb(app, t, lines ? 44 : 76, lines ? 44 : 60), lines ? h('span', t.name, h('small', t.kind === 'curtain' ? 'Glazed' : U.length(app.model.thickness(t), doc.units, { unit: true }))) : h('span', familyOf(t) || t.name, familyOf(t) && h('small', t.name)));
-  const own = all.some(t => t.file) && !all.every(t => t.file), kind = t => (own ? t.file ? 'From the Revit file' : 'Draftyard’s own' : '') + (of === 'component' ? (own ? ' · ' : '') + (CATEGORIES[t.group]?.name || 'Other') : '');
+  const own = all.some(t => t.file) && !all.every(t => t.file), kind = t => (own ? t.file ? 'From Revit' : 'Draftyard’s own' : '') + (of === 'component' ? (own ? ' · ' : '') + (CATEGORIES[t.group]?.name || 'Other') : '');
   if (own) all.sort((a, b) => !!b.file - !!a.file);
   const draw = () => {
     const q = find.value.trim().toLowerCase(), hits = all.filter(t => !q || (t.name + ' ' + (t.fam || '') + ' ' + (CATEGORIES[t.group]?.name || '')).toLowerCase().includes(q)), groups = new Map();
@@ -213,7 +213,7 @@ export function pickType(app, at, { of, filter = () => true, value, set }) {
   };
   find.oninput = draw; find.onkeydown = e => { if (e.key === 'Enter') list.querySelector('button')?.click(); if (e.key !== 'Escape') e.stopPropagation(); };
   draw();
-  shut = popover(at, h('div.pick', all.length > 9 && find, list, value && h('div', button('Edit this type', () => { shut(); app.ui.editType(value); }, { ico: 'edit' }))), { wide: lines ? 340 : all.length > 6 ? 460 : 360 });
+  shut = popover(at, h('div.pick', all.length > 9 && find, list, h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px' } }, value && button('Edit this type', () => { shut(); app.ui.editType(value); }, { ico: 'edit' }), ['door', 'window', 'component', 'column'].includes(of) && button('Load a family', () => { shut(); app.run('family'); }, { ico: 'rvt' }))), { wide: lines ? 340 : all.length > 6 ? 460 : 360 });
   list.querySelector('.on')?.scrollIntoView({ block: 'center' });
   if (all.length > 9 && matchMedia('(hover: hover)').matches) find.focus();
 }

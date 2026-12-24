@@ -227,6 +227,7 @@ dialog footer button:not(.go):not(.danger) { background: var(--hover); padding: 
 .pick { display: grid; gap: 8px; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 6px; }
 .cards button { flex-direction: column; justify-content: flex-start; height: auto; padding: 8px 6px; gap: 6px; font-size: 13px; line-height: 1.2; white-space: normal; text-align: center; border: 1px solid transparent; }
+.cards button > span { max-width: 100%; overflow-wrap: anywhere; }
 .cards.lines { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 .cards.lines button { flex-direction: row; text-align: left; font-size: 15px; padding: 5px 8px; gap: 12px; }
 .cards small { display: block; font-size: 13px; color: var(--mut); }

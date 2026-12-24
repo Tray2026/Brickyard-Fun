@@ -54,6 +54,8 @@ export function editType(app, id) {
       wall: () => t.kind === 'curtain' ? [L('Panel width', 'u', 0.2), L('Panel height', 'v', 0.2), L('Mullion width', 'mull', 0.01), L('Mullion depth', 'deep', 0.02), M('Frame', 'frame'), M('Glass', 'glass')] : [{ kind: 'select', label: 'Used', value: t.use, options: [['exterior', 'Outside'], ['interior', 'Inside']], set: v => set('Change type', { use: v }) }],
       ceiling: () => [{ kind: 'length', label: 'Grid of tiles', value: t.grid, empty: 'None', set: v => set('Change type', { grid: v > 0.05 ? v : undefined }) }],
     }[t.of]?.().filter(Boolean) || [];
+    // What was drawn in Revit keeps its shape, so its sizes are all there is to change.
+    if (t.proto?.fit) { const kept = rows.filter(r => r.kind === 'length'); rows.length = 0; rows.push(...kept); }
     const layers = t.layers && (() => {
       const put = (label, f) => { const l = t.layers.map(y => ({ ...y })); f(l); set(label, { layers: l }); }, last = t.layers.length - 1;
       return h('div.layers', h('h3', t.of === 'wall' ? 'Layers, outside to inside' : 'Layers, top to bottom'), t.layers.map((y, i) => {
@@ -62,9 +64,14 @@ export function editType(app, id) {
           h('button', { type: 'button', 'aria-label': `More for layer ${i + 1}`, onclick: e => app.ui.menu(e.currentTarget, [{ label: 'Move up', icon: 'up', disabled: !i, run: () => put('Move layer', l => l.splice(i - 1, 0, l.splice(i, 1)[0])) }, { label: 'Move down', icon: 'down', disabled: i === last, run: () => put('Move layer', l => l.splice(i + 1, 0, l.splice(i, 1)[0])) }, { label: 'Add one below', icon: 'plus', run: () => put('Add layer', l => l.splice(i + 1, 0, { ...y })) }, '-', { label: 'Remove', icon: 'trash', danger: true, disabled: !last, run: () => put('Remove layer', l => l.splice(i, 1)) }]) }, icon('more', 18)));
       }), h('div.row.fixed', h('span.name', 'Total'), h('span.info', U.length(app.model.thickness(t), doc.units, { unit: true }))), h('div', button('Add a layer', () => put('Add layer', l => l.push({ m: l[last].m, t: U.imperial(doc.units) ? 0.0127 : 0.0125 })), { ico: 'plus' })));
     })();
-    return [h('div.typetop', thumb(app, t, 104, 84), h('div', control(app, { kind: 'text', label: 'Name', value: t.name, set: s => { if (!s.trim()) return false; set('Rename type', { name: s.trim() }); } }), h('p.quiet', n ? `${plural(n, 'item')} in the project ${n === 1 ? 'uses' : 'use'} this. They change with it.` : 'Nothing in the project uses this yet.'))), rows.length > 0 && h('div.two', rows.map(r => row(app, r))), layers, wide && null,
+    return [h('div.typetop', thumb(app, t, 104, 84), h('div', control(app, { kind: 'text', label: 'Name', value: t.name, set: s => { if (!s.trim()) return false; set('Rename type', { name: s.trim() }); } }), h('p.quiet', n ? `${plural(n, 'item')} in the project ${n === 1 ? 'uses' : 'use'} this. They change with it.` : 'Nothing in the project uses this yet.'))), rows.length > 0 && h('div.two', rows.map(r => row(app, r))), t.proto?.fit && h('p.quiet', fromFamily(t)), layers, wide && null,
       h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px' } }, button('Make a copy to change', () => { const made = app.edit('Duplicate type', () => { const c = { ...doc.get(id) }; delete c.id; let i = 2; while (doc.first('type', x => x.of === t.of && x.name === `${t.name} ${i}`)) i++; const nid = doc.add({ ...c, name: `${t.name} ${i}` }); for (const e of app.picked) if (e.type === id) doc.set(e.id, E.shaped({ type: nid })); return nid; }); app.types[t.of] = made; go(made); }, { ico: 'duplicate' }), !n && doc.types(t.of).length > 1 && button('Delete', () => { app.edit('Delete type', () => doc.remove(id)); }, { ico: 'trash', cls: 'danger' }), n > 0 && button('Select them all', () => { app.select([...doc.els.values()].filter(e => e.type === id).map(e => e.id)); shut(); }, { ico: 'multi' }))];
   });
+}
+/** Where the shape of a type from a Revit family comes from, and whether it is stretched. */
+function fromFamily(t) {
+  const { x, y, z, wall } = t.proto.fit, off = (v, n) => n > 0 && Math.abs(v[1] - v[0] - n) > 1.5e-3, not = off(x, t.w) || off(z, t.h) || (!wall && off(y, t.d));
+  return `Its shape comes from the Revit family “${t.from}”.` + (not ? ` A family file keeps the shape of one size only${t.like && t.like !== t.from ? `, “${t.like}”` : ''}, so this is that one stretched. Frames and edges keep their width.` : '');
 }
 /** Every type, by kind. */
 export function types(app) {

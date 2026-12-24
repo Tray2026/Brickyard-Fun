@@ -3,7 +3,7 @@
 import { buildCurtain, buildDoor, buildWindow } from '../build/openings.js';
 import { buildBeam, buildColumn, buildStair, layStair, railRun } from '../build/frame.js';
 import { buildThing } from '../build/things.js';
-import { Mesh } from '../mesh.js';
+import { Mesh, PLANONLY } from '../mesh.js';
 import { theme } from '../theme.js';
 
 const cache = new WeakMap();
@@ -26,7 +26,7 @@ function paintType(app, t, cv, dpr) {
   if (t.layers) { layersPicture(app, t, c, cv.width, cv.height, dpr); return; }
   if (t.proto) {
     const g = app.model.protoOf(t), box = g?.box, flat = t.of === 'door' || t.of === 'window';
-    if (g) { raster(together(g.parts), c, cv.width, cv.height, flat ? -0.35 : box[5] - box[2] < 0.12 ? 0.5 : -0.6, flat ? 0.16 : 0.42); return; }
+    if (g) { raster(together(g.parts.filter(p => p.ef !== PLANONLY)), c, cv.width, cv.height, flat ? -0.35 : box[5] - box[2] < 0.12 ? 0.5 : -0.6, flat ? 0.16 : 0.42); return; }
   }
   const M = new Mesh(); M.at(0, 0, 0, 0);
   let yaw = -0.62, pitch = 0.36;

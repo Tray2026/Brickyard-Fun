@@ -36,8 +36,8 @@ export function kindOf(bytes, name = '') {
   return 'other';
 }
 export const WHAT_IT_IS = {
-  ifc: 'This is an IFC file. Draftyard can write IFC but can’t open it yet.', zip: 'There is no Revit file (.rvt) or Draftyard project in this zip.', dwg: 'This is an AutoCAD drawing. Draftyard opens Revit files (.rvt) and its own projects.',
-  other: 'Draftyard can’t open this kind of file. It opens Revit files (.rvt) and its own projects (.draftyard).',
+  ifc: 'This is an IFC file. Draftyard can write IFC but can’t open it yet.', zip: 'There is no Revit file (.rvt or .rfa) or Draftyard project in this zip.', dwg: 'This is an AutoCAD drawing. Draftyard opens Revit files (.rvt and .rfa) and its own projects.',
+  other: 'Draftyard can’t open this kind of file. It opens Revit projects (.rvt), Revit families (.rfa) and its own projects (.draftyard).',
 };
 
 // Shown inside Claude, a page can't start a download: it has to ask, and only common kinds of file are let through.
@@ -67,4 +67,4 @@ async function ask(blob, name) {
   }
 }
 /** Ask for a file. No type filter: iPad greys out .rvt files if there is one. */
-export const choose = () => new Promise(done => { const i = document.createElement('input'); i.type = 'file'; i.style.display = 'none'; i.onchange = () => { done(i.files[0] || null); i.remove(); }; i.oncancel = () => { done(null); i.remove(); }; document.body.append(i); i.click(); });
+export const choose = many => new Promise(done => { const i = document.createElement('input'); i.type = 'file'; i.multiple = !!many; i.style.display = 'none'; i.onchange = () => { done(many ? [...i.files] : i.files[0] || null); i.remove(); }; i.oncancel = () => { done(null); i.remove(); }; document.body.append(i); i.click(); });
