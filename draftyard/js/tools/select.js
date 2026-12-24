@@ -25,6 +25,7 @@ export class SelectTool extends Tool {
     if (n > 1) return app.nameOf(app.sel) + ' selected';
     if (e.pin) return 'Pinned in place. Unpin it to move it';
     if (['floor', 'ceiling', 'roof'].includes(e.cat) && app.active?.isPlan) return 'Pull a corner or an edge. Double-tap an edge to add a corner, hold a corner to remove it';
+    if (e.eye) return 'Drag the dots to move the camera or what it looks at. Double-tap it to open its view';
     if (e.cat === 'view') return 'Double-tap the mark to open this view';
     return app.active?.isPlan ? 'Drag to move, or tap a blue number to change it' : app.nameOf([e.id]) + ' selected';
   }

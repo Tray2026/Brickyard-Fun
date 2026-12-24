@@ -43,8 +43,10 @@ export class FlatCam {
   load(s) { if (s) Object.assign(this, { x: s.x, y: s.y, ppm: s.ppm }); }
 }
 
+const HIGHEST = 100 * Math.PI / 180, clampPitch = v => Math.max(-1.5, Math.min(1.5, v));
+
 export class OrbitCam {
-  constructor() { Object.assign(this, { t: [0, 0, 1], yaw: Math.PI / 4, pitch: 0.5, dist: 25, fov: 40 * Math.PI / 180, ortho: false, w: 100, h: 100, near: 0.05, far: 500, mirror: false }); this.aim(); }
+  constructor() { Object.assign(this, { t: [0, 0, 1], yaw: Math.PI / 4, pitch: 0.5, dist: 25, wide: null, ortho: false, w: 100, h: 100, near: 0.05, far: 500, mirror: false }); this.aim(); }
   /** yaw turns about z (0 looks north); pitch is how far down it looks. */
   aim() {
     const c = Math.cos(this.pitch), s = Math.sin(this.pitch);
@@ -52,6 +54,23 @@ export class OrbitCam {
     this.R = [Math.cos(this.yaw), Math.sin(this.yaw), 0];
     this.U = cross3(this.R, this.F);
     this.eye = mad3(this.t, this.F, -this.dist);
+  }
+  /** From top to bottom, as an angle. One that stands somewhere, as in a camera view, has an angle from side to side, `wide`, which stays as it is however the window is shaped. */
+  get fov() { return this.wide ? 2 * Math.atan(Math.min(Math.tan(HIGHEST / 2), Math.tan(this.wide / 2) * this.h / this.w)) : 40 * Math.PI / 180; }
+  /** Stand at `eye` and look at `at`. */
+  stand(eye, at, wide) {
+    const d = [0, 1, 2].map(i => at[i] - eye[i]), l = Math.hypot(...d), flat = Math.hypot(d[0], d[1]);
+    Object.assign(this, { wide, ortho: false, dist: Math.max(0.3, l), pitch: l > 1e-6 ? clampPitch(Math.atan2(-d[2], flat)) : 0 });
+    if (flat > 1e-6) this.yaw = Math.atan2(-d[0], d[1]);
+    this.from(eye);
+  }
+  from(eye) { this.aim(); this.t = mad3(eye, this.F, this.dist); this.aim(); }
+  /** Turn one's head: what is under the finger goes with it. */
+  look(dx, dy) { const { eye } = this; this.yaw += dx / this.k; this.pitch = clampPitch(this.pitch - dy / this.k); this.from(eye); }
+  /** Walk towards a pixel, or back from it, at the same height. */
+  walk(k, sx, sy, at) {
+    const { d } = this.ray(sx, sy), l = Math.hypot(d[0], d[1]), far = at ? Math.hypot(...[0, 1, 2].map(i => at[i] - this.eye[i])) : this.dist, s = Math.log(k) * Math.max(1.2, Math.min(8, far));
+    this.from(l > 0.2 ? [this.eye[0] + d[0] / l * s, this.eye[1] + d[1] / l * s, this.eye[2]] : mad3(this.eye, d, s));
   }
   get k() { return this.h / 2 / Math.tan(this.fov / 2); }
   pxPerM(p = this.t) { const d = this.ortho ? this.dist : Math.max(0.05, dot3([p[0] - this.eye[0], p[1] - this.eye[1], p[2] - this.eye[2]], this.F)); return this.k / d; }
@@ -77,6 +96,7 @@ export class OrbitCam {
   }
   pan(dx, dy, at) { const s = 1 / this.pxPerM(at); this.t = mad3(mad3(this.t, this.R, -dx * s), this.U, dy * s); this.aim(); }
   zoom(k, sx = this.w / 2, sy = this.h / 2, at) {
+    if (this.wide) { this.walk(k, sx, sy, at); return; }
     const d = Math.min(20000, Math.max(0.3, this.dist / k)), f = d / this.dist;
     // Move towards what is under the pointer.
     const { o, d: dir } = this.ray(sx, sy), z = at ? dot3([at[0] - o[0], at[1] - o[1], at[2] - o[2]], this.F) / dot3(dir, this.F) : this.dist / dot3(dir, this.F), p = mad3(o, dir, z);
@@ -106,7 +126,7 @@ export class OrbitCam {
     return new Float32Array([R[0] * a, U[0] * b, F[0] * c, F[0], R[1] * a, U[1] * b, F[1] * c, F[1], R[2] * a, U[2] * b, F[2] * c, F[2], e[0] * a, e[1] * b, e[2] * c + d, e[2]]);
   }
   /** How much further back it stands in an upright window, so that the sides aren't lost. */
-  get back() { return 1 / Math.max(0.2, Math.min(1, this.w / this.h / 1.25 || 1)); }
+  get back() { return this.wide ? 1 : 1 / Math.max(0.2, Math.min(1, this.w / this.h / 1.25 || 1)); }
   save() { return { t: this.t.slice(), yaw: this.yaw, pitch: this.pitch, dist: this.dist / this.back, ortho: this.ortho }; }
   load(s) { if (s) { Object.assign(this, { t: s.t.slice(), yaw: s.yaw, pitch: s.pitch, dist: s.dist * this.back, ortho: !!s.ortho }); this.aim(); } }
 }

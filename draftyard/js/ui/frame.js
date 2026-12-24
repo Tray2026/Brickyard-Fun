@@ -72,7 +72,7 @@ export function viewTabs(app) {
     fill(list, app.tabs.map(id => {
       const v = app.doc.get(id), on = app.active.viewId === id, shown = app.panes.some(p => p.viewId === id);
       if (!v) return null;
-      return h('div.tab', { class: on ? 'active' : shown ? 'shown' : '' }, h('button', { type: 'button', role: 'tab', 'aria-selected': String(on), title: v.name, onclick: () => app.openView(id), oncontextmenu: e => { e.preventDefault(); app.ui.viewMenu(id, { x: e.clientX, y: e.clientY }); } }, icon(VIEW_ICON[v.kind], 18), h('span', v.name)), app.tabs.length > 1 && h('button', { type: 'button', 'aria-label': 'Close ' + v.name, onclick: () => app.closeTab(id) }, icon('close', 15)));
+      return h('div.tab', { class: on ? 'active' : shown ? 'shown' : '' }, h('button', { type: 'button', role: 'tab', 'aria-selected': String(on), title: v.name, onclick: () => app.openView(id), oncontextmenu: e => { e.preventDefault(); app.ui.viewMenu(id, { x: e.clientX, y: e.clientY }); } }, icon(v.eye ? 'camera' : VIEW_ICON[v.kind], 18), h('span', v.name)), app.tabs.length > 1 && h('button', { type: 'button', 'aria-label': 'Close ' + v.name, onclick: () => app.closeTab(id) }, icon('close', 15)));
     }));
     list.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     left.setAttribute('aria-pressed', String(!el('props').hidden)); right.setAttribute('aria-pressed', String(!el('tree').hidden)); tile.setAttribute('aria-pressed', String(app.panes.length > 1));
@@ -147,13 +147,17 @@ export function cubes(app) {
     for (const p of app.panes) {
       if (p.table || p.flat || p.rect.w < 220) continue;
       let c = made.get(p);
-      if (!c) { c = h('div.cube', h('div.faces', FACES.map(([n, , y, t]) => h('button', { type: 'button', 'aria-label': n + ' view', onclick: () => turn(p, y, t) }, n))), h('button.home', { type: 'button', title: 'Corner view', 'aria-label': 'Corner view', onclick: () => turn(p, Math.PI / 4, 0.5) }, icon('home', 20))); made.set(p, c); box.append(c); }
+      if (c && c.camera !== !!p.view.eye) { c.remove(); made.delete(p); c = null; }
+      if (!c && p.view.eye) { c = h('div.stand', { hidden: true }, button('Back', () => p.fit(), { ico: 'camera', title: 'Back to where the camera stands' }), button('Keep this view', () => app.ui.keepCamera(p), { ico: 'pin', title: 'Move the camera here' })); c.camera = true; made.set(p, c); box.append(c); }
+      if (!c) { c = h('div.cube', h('div.faces', FACES.map(([n, , y, t]) => h('button', { type: 'button', 'aria-label': n + ' view', onclick: () => turn(p, y, t) }, n))), h('button.home', { type: 'button', title: 'Corner view', 'aria-label': 'Corner view', onclick: () => turn(p, Math.PI / 4, 0.5) }, icon('home', 20))); c.camera = false; made.set(p, c); box.append(c); }
+      if (c.camera) { c.style.right = app.w - p.rect.x - p.rect.w + 10 + 'px'; c.style.top = p.rect.y + 10 + 'px'; continue; }
       c.style.left = p.rect.x + p.rect.w - 104 + 'px'; c.style.top = p.rect.y + 6 + 'px';
     }
     spin();
   };
   const spin = () => {
     for (const [p, c] of made) {
+      if (c.camera) { c.hidden = !p.strayed; continue; }
       const { yaw, pitch } = p.cam;
       if (c.yaw === yaw && c.pitch === pitch) continue;
       c.yaw = yaw; c.pitch = pitch;

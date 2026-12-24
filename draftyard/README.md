@@ -66,6 +66,16 @@ updates those already placed.
 - They are components only: an OBJ can't be made into a wall, or a door that cuts its own opening.
 - Curves, lines, points and colours given to single points are left out.
 
+## Camera views
+
+Camera (View tab, or CA) makes a 3D view from where someone stands: tap that spot in a plan, then what to look
+at. Eye height, the height looked at and the angle of view can be changed before or after.
+
+- In a camera view one finger looks around on the spot and a pinch or the wheel walks. The camera itself stays
+  where it was: Back returns to it, and Keep this view moves it here.
+- Plans of its level show the camera. Select it and drag its two dots to move it or what it looks at.
+- An ordinary 3D view can be kept as a camera from its properties.
+
 ## Working on it
 
 Plain ES modules, no build step. Serve the folder with any web server, for example

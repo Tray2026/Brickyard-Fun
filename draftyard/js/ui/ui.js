@@ -6,6 +6,7 @@ import * as E from '../edit.js';
 import { HOSTED } from '../model.js';
 import * as store from '../io/store.js';
 import { WHAT_IT_IS, choose, give, kindOf, pack, unpack } from '../io/file.js';
+import { sightNow } from '../pane.js';
 import { gableEnds } from '../roofs.js';
 import { sampleHouse } from '../sample.js';
 import { readTheme } from '../theme.js';
@@ -108,7 +109,7 @@ export class UI {
     if (this.again) { this.again = false; this.touch(); }
   }
   thumb() {
-    const { app } = this, v = app.doc.first('view', v => v.kind === '3d') || app.doc.first('view', v => v.kind === 'plan');
+    const { app } = this, v = app.doc.first('view', v => v.kind === '3d' && !v.eye) || app.doc.first('view', v => v.kind === 'plan');
     try { const c = v && app.shoot(v.id, 440, 275, { notes: false, dpr: 1 }); return c?.toDataURL('image/jpeg', 0.82); } catch (e) { console.warn('No picture', e); }
   }
   async openSaved(id) {
@@ -225,7 +226,7 @@ export class UI {
 
   open3d() {
     const { app } = this, { doc } = app;
-    const id = app.tabs.find(t => doc.get(t)?.kind === '3d') || doc.first('view', v => v.kind === '3d')?.id || app.edit('3D view', () => doc.add({ cat: 'view', kind: '3d', name: '3D view', scale: 100, detail: 'medium', style: 'shaded', shadows: true }));
+    const id = app.tabs.find(t => doc.get(t)?.kind === '3d' && !doc.get(t).eye) || doc.first('view', v => v.kind === '3d' && !v.eye)?.id || app.edit('3D view', () => doc.add({ cat: 'view', kind: '3d', name: '3D view', scale: 100, detail: 'medium', style: 'shaded', shadows: true }));
     app.openView(id);
   }
   newPlan(kind) {
@@ -241,6 +242,13 @@ export class UI {
   newSchedule(at) {
     const { app } = this, { doc } = app;
     menu(at || el('ribbon'), ['Schedule of', ...Object.entries(SCHEDULES).map(([of, [n]]) => ({ label: n, icon: 'schedule', run: () => app.openView(doc.first('view', v => v.kind === 'schedule' && v.of === of)?.id || app.edit('Schedule', () => doc.add({ cat: 'view', kind: 'schedule', name: n + ' schedule', of }))) }))]);
+  }
+  /** Keep where the 3D view on screen is looking from: as a camera of its own, or as where its camera stands from now on. */
+  keepCamera(pane = this.app.active) {
+    const { app } = this, { doc } = app, v = pane.view;
+    if (v.eye) { app.edit('Move camera', () => doc.set(v.id, sightNow(doc, pane.cam, v.level))); note(`${v.name} looks from here now`); return; }
+    const level = pane.level, { hidden, hide, box, sun, detail, style, shadows } = v;
+    app.openView(app.edit('Camera', () => doc.add(Object.fromEntries(Object.entries({ cat: 'view', kind: '3d', name: E.nextCamera(doc), level, scale: 100, hidden, hide, box, sun, detail, style, shadows, ...sightNow(doc, pane.cam, level) }).filter(([, x]) => x !== undefined)))));
   }
   duplicateView(id, notes) {
     const { app } = this, { doc } = app, v = doc.get(id);

@@ -12,6 +12,9 @@ export const shaped = patch => Object.keys(patch).every(k => PLACING.has(k)) ? p
 /** Whether something goes wherever its wall goes. */
 export const rides = (e, doc) => HOSTED.has(e.cat) && !!doc.get(e.host)?.a;
 
+/** Views that have no place of their own to be moved from. */
+const still = e => e.cat === 'view' && e.kind !== 'section' && !e.eye;
+
 /** Move one end of a wall, keeping its doors where they are. */
 export function setEnd(app, id, k, p) {
   const { doc } = app, w = doc.get(id);
@@ -30,6 +33,7 @@ export function mapElement(app, e, f, turn = 0, flip = false, dz = 0) {
   if (e.a && e.b) { p.a = f(e.a); p.b = f(e.b); if (flip && e.cat === 'wall') p.flip = !e.flip; if (flip && e.cat === 'view') p.side = e.side === -1 ? 1 : -1; }
   if (e.poly) { p.poly = ringOf(e.poly); if (e.holes) p.holes = e.holes.map(ringOf); if (flip && e.gables) p.gables = e.gables.map(i => (2 * e.poly.length - 2 - i) % e.poly.length); }
   if (e.pts) p.pts = e.pts.map(f);
+  if (e.eye) for (const k of ['eye', 'look']) p[k] = [...f(e[k]), e[k][2]];
   if (e.at) p.at = f(e.at);
   if (e.tag) p.tag = f(e.tag);
   if (e.rot !== undefined || (e.at && ['component', 'column', 'stair'].includes(e.cat))) {
@@ -77,7 +81,7 @@ export function move(app, ids, v, { dz = 0, join = true } = {}) {
     const e = doc.get(id);
     if (!e || e.pin) continue;
     if (rides(e, doc)) { if (!set.has(e.host)) slideHosted(app, e, v, dz); continue; }
-    if (e.cat === 'view' && e.kind !== 'section') { if (e.kind === 'elevation') doc.set(id, { mark: [0, 1].map(i => (e.mark || app.markAt(e))[i] + v[i]) }); continue; }
+    if (still(e)) { if (e.kind === 'elevation') doc.set(id, { mark: [0, 1].map(i => (e.mark || app.markAt(e))[i] + v[i]) }); continue; }
     mapElement(app, e, p => [p[0] + v[0], p[1] + v[1]], 0, false, dz);
   }
   for (const m of meets) {
@@ -97,9 +101,9 @@ export function slideHosted(app, e, v, dz = 0) {
 
 /** Turn a set about c. */
 export function rotate(app, ids, c, t) {
-  for (const id of ids) { const e = app.doc.get(id); if (e && !e.pin && !rides(e, app.doc) && !(e.cat === 'view' && e.kind !== 'section')) mapElement(app, e, p => rotAbout(p, c, t), t); }
+  for (const id of ids) { const e = app.doc.get(id); if (e && !e.pin && !rides(e, app.doc) && !still(e)) mapElement(app, e, p => rotAbout(p, c, t), t); }
 }
-export function mirror(app, ids, a, b) { for (const id of ids) { const e = app.doc.get(id); if (e && !e.pin && !rides(e, app.doc) && !(e.cat === 'view' && e.kind !== 'section')) mapElement(app, e, p => flipIn(p, a, b), 0, true); } }
+export function mirror(app, ids, a, b) { for (const id of ids) { const e = app.doc.get(id); if (e && !e.pin && !rides(e, app.doc) && !still(e)) mapElement(app, e, p => flipIn(p, a, b), 0, true); } }
 
 /** Duplicate in place, doors with their walls. Returns the new ids. */
 export function copy(app, ids) {
@@ -107,12 +111,13 @@ export function copy(app, ids) {
   for (const id of ids) if (doc.get(id)?.cat === 'wall') for (const h of app.model.hosted.get(id) || []) all.add(h.id);
   for (const pass of [0, 1]) for (const id of all) {
     const e = doc.get(id);
-    if (!e || HOSTED.has(e.cat) !== !!pass || ['level', 'type', 'material', 'project'].includes(e.cat) || (e.cat === 'view' && e.kind !== 'section')) continue;
+    if (!e || HOSTED.has(e.cat) !== !!pass || ['level', 'type', 'material', 'project'].includes(e.cat) || still(e)) continue;
     const c = { ...e }; delete c.id; delete c.pin;
     if (pass) c.host = map.get(e.host) ?? e.host;
     if (c.mark) c.mark = nextMark(doc, e.cat, e.mark);
     if (c.cat === 'room') c.number = nextNumber(doc);
-    if (c.cat === 'view') { c.mark = nextLetter(doc); c.name = 'Section ' + c.mark; }
+    if (c.eye) c.name = nextCamera(doc);
+    else if (c.cat === 'view') { c.mark = nextLetter(doc); c.name = 'Section ' + c.mark; }
     if (c.cat === 'dim') c.refs = c.refs.map(r => r.el !== undefined && map.has(r.el) ? { ...r, el: map.get(r.el) } : r);
     map.set(id, doc.add(c));
   }
@@ -123,6 +128,7 @@ export function nextMark(doc, cat, like) {
   for (let i = 1; ; i++) { const m = pre + String(i).padStart(2, '0'); if (!used.has(m)) return m; }
 }
 export function nextNumber(doc) { const used = new Set(doc.of('room').map(r => r.number)); for (let i = 1; ; i++) { const n = String(i).padStart(2, '0'); if (!used.has(n)) return n; } }
+export function nextCamera(doc) { const used = new Set(doc.of('view').map(v => v.name)); for (let i = 1; ; i++) if (!used.has('Camera ' + i)) return 'Camera ' + i; }
 export function nextLetter(doc) { const used = new Set(doc.of('view').map(v => v.mark)); for (let i = 0; ; i++) { const n = String.fromCharCode(65 + i % 26) + (i > 25 ? Math.floor(i / 26) : ''); if (!used.has(n)) return n; } }
 export function nextGrid(doc, vertical) {
   const used = new Set(doc.of('grid').map(g => g.name));

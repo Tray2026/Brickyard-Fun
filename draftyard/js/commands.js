@@ -3,7 +3,7 @@
 import { CATEGORIES, categoryOf } from './catalog.js';
 import * as E from './edit.js';
 import { HOSTED } from './model.js';
-import { ColumnTool, ComponentTool, DimTool, HostedTool, LevelTool, LineTool, MeasureTool, RailingTool, RoomTool, SectionTool, SlabTool, StairTool, TextTool, WallTool } from './tools/draw.js';
+import { CameraTool, ColumnTool, ComponentTool, DimTool, HostedTool, LevelTool, LineTool, MeasureTool, RailingTool, RoomTool, SectionTool, SlabTool, StairTool, TextTool, WallTool } from './tools/draw.js';
 import { AlignTool, ArrayTool, AttachTool, CopyTool, ExtendTool, MatchTool, MirrorTool, MoveTool, OffsetTool, PasteTool, RotateTool, SplitTool, TrimTool, clip, pasteAt } from './tools/modify.js';
 import { chainOf } from './tools/select.js';
 
@@ -39,6 +39,7 @@ export const COMMANDS = {
   line: tool('Line', 'line', 'DL', a => new LineTool(a)),
   measure: tool('Measure', 'measure', 'ME', a => new MeasureTool(a)),
   section: tool('Section', 'section', 'SE', a => new SectionTool(a)),
+  camera: tool('Camera', 'camera', 'CA', a => new CameraTool(a), { tip: 'A 3D view from where you stand: tap there, then what to look at' }),
   // Modify
   move: tool('Move', 'move', 'MV', a => new MoveTool(a)),
   copy: tool('Copy', 'copy', 'CO', a => new CopyTool(a)),
@@ -119,7 +120,7 @@ export const RIBBON = [
   ['Insert', [['family', 'obj'], ['component', 'door', 'window', 'column']]],
   ['Structure', [['column', 'beam', 'foundation'], ['wall', 'floor'], ['grid', 'level']]],
   ['Annotate', [['dim', 'text', 'line'], ['measure'], ['section']]],
-  ['View', [['view3d', 'newPlan', 'newCeiling', 'section', 'elevations', 'newSchedule'], ['duplicate', 'tile'], ['visibility', 'reveal'], ['sun', 'sectionBox'], ['picture']]],
+  ['View', [['view3d', 'camera', 'newPlan', 'newCeiling', 'section', 'elevations', 'newSchedule'], ['duplicate', 'tile'], ['visibility', 'reveal'], ['sun', 'sectionBox'], ['picture']]],
   ['Manage', [['open', 'save', 'ifc'], ['project', 'levels', 'materials', 'types'], ['report', 'settings', 'help']]],
   ['Modify', [['select'], ['move', 'copy', 'rotate', 'mirror', 'array'], ['align', 'offset', 'trim', 'extend', 'split'], ['match', 'attach', 'flipWall'], ['clip', 'paste', 'toLevels'], ['isolate', 'hide', 'unhide'], ['pin', 'delete']]],
 ];

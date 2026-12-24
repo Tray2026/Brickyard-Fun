@@ -13,6 +13,14 @@ export const DETAILS = { coarse: 'Coarse', medium: 'Medium', fine: 'Fine' };
 const Z = [0, 0, 1], EDGES_ONLY = new Set(['floor', 'roof', 'ceiling', 'site']);
 const ORDER = { floor: 2, stair: 2, roof: 4, column: 5, beam: 5, door: 6, window: 6, opening: 6, ceiling: 1, site: 0 };
 
+/** Where a camera view stands and looks, in space. Its heights are kept from its level, and go with it. */
+export function sightOf(doc, v) { const z = doc.z(v.level), up = p => [p[0], p[1], p[2] + z]; return { eye: up(v.eye), at: up(v.look), wide: (v.angle || 65) * Math.PI / 180 }; }
+/** The same for a view to keep, from where a 3D view is looking now. */
+export function sightNow(doc, cam, level) {
+  const z = doc.z(level), r = v => Math.round(v * 1e4) / 1e4, low = p => [r(p[0]), r(p[1]), r(p[2] - z)], tall = Math.tan(cam.fov / 2) * cam.w / cam.h;
+  return { eye: low(cam.eye), look: low(cam.t), angle: cam.wide ? Math.round(cam.wide * 1800 / Math.PI) / 10 : Math.round(Math.max(20, Math.min(110, 2 * Math.atan(tall) * 180 / Math.PI))) };
+}
+
 export class Pane {
   constructor(app, viewId) { this.app = app; this.state = { rev: 0 }; this.cuts = new Map(); this.seams = new Seams(); this.rect = { x: 0, y: 0, w: 100, h: 100 }; this.show(viewId); }
   get view() { const v = this.app.doc.get(this.viewId) || this.lastView; return this.override ? { ...v, ...this.override } : v; }
@@ -25,7 +33,8 @@ export class Pane {
     const { app } = this;
     if (this.cam && this.view) app.cams.set(this.viewId, this.cam.save());
     this.viewId = id; this.lastView = app.doc.get(id);
-    this.setup(); this.fresh = true;
+    this.aimed = null; this.setup(); this.fresh = true;
+    if (this.view.eye) { this.toFit = false; return; } // a camera view opens where its camera stands
     const saved = app.cams.get(id) || this.view.cam;
     if (saved && (this.flat ? saved.ppm : saved.t)) this.cam.load(saved); else this.toFit = true;
   }
@@ -34,7 +43,7 @@ export class Pane {
     const { doc } = this.app, v = this.view, old = this.cam, box = this.app.main || [-5, -5, 0, 5, 5, 3];
     let cam;
     this.span = null; // how wide a section is; nothing else has an end to its sides
-    if (v.kind === '3d') cam = old instanceof OrbitCam ? old : new OrbitCam();
+    if (v.kind === '3d') { cam = old instanceof OrbitCam && !old.wide === !v.eye ? old : new OrbitCam(); if (v.eye) this.aim(cam); }
     else {
       const z = doc.z(v.level);
       if (v.kind === 'plan') { this.cutAt = z + (v.cut ?? 1.2); this.far = this.cutAt - z + (v.depth ?? 0.35); cam = new FlatCam([1, 0, 0], [0, 1, 0], [0, 0, -1], [0, 0, this.cutAt]); }
@@ -59,6 +68,18 @@ export class Pane {
     cam.w = this.rect.w; cam.h = this.rect.h;
     this.cam = cam;
   }
+  /** Put the camera where its view says, unless it has been moved since and the view is as it was. */
+  aim(cam = this.cam, again) {
+    const s = sightOf(this.app.doc, this.view), key = JSON.stringify(s);
+    if (this.aimed === key && !again) return;
+    this.aimed = key; cam.stand(s.eye, s.at, s.wide);
+  }
+  /** Whether one has walked or looked away from where the camera stands. */
+  get strayed() {
+    if (this.flat || !this.view.eye) return false;
+    const c = new OrbitCam(), s = sightOf(this.app.doc, this.view); c.stand(s.eye, s.at, s.wide);
+    return Math.hypot(...[0, 1, 2].map(i => c.eye[i] - this.cam.eye[i])) > 1e-3 || V3.dot(c.F, this.cam.F) < 1 - 1e-7;
+  }
   resize(r) {
     const same = this.rect.w === r.w && this.rect.h === r.h, was = this.flat ? null : this.cam.save();
     this.rect = r; this.cam.w = r.w; this.cam.h = r.h;
@@ -81,6 +102,7 @@ export class Pane {
   /** Fit to a box, or to the building. Asked for again, that takes in whatever stands far from it too. */
   fit(box, again) {
     this.toFit = false;
+    if (this.view.eye && !box) { this.aim(this.cam, true); this.app.invalidate(); return; }
     const seen = () => JSON.stringify([this.cam.save(), this.cam.w, this.cam.h]), all = !!again && !!this.app.doc.project.main && this.fitted === seen();
     if (this.flat) {
       const b = box || this.extents(all);

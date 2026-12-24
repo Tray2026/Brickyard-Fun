@@ -151,6 +151,7 @@ export function gripsFor(app, pane, e) {
       break;
     }
     case 'view': {
+      if (e.eye) for (const [k, o, tip] of [['eye', 'look', 'Where it stands'], ['look', 'eye', 'What it looks at']]) g.push({ p: e[k].slice(0, 2), shape: 'dot', tip, free: true, move: v => dist(v, e[o]) > 0.3 && doc.set(e.id, { [k]: [v[0], v[1], e[k][2]] }) });
       if (e.kind !== 'section') break;
       const d = unit(sub(e.b, e.a)), n = left(d), s = e.side === -1 ? -1 : 1, m = mid(e.a, e.b);
       for (const k of ['a', 'b']) g.push({ p: e[k], shape: 'dot', tip: 'End', from: e[k === 'a' ? 'b' : 'a'], move: v => dist(v, e[k === 'a' ? 'b' : 'a']) > 0.3 && doc.set(e.id, { [k]: v }) });

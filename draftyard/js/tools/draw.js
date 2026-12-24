@@ -1,6 +1,6 @@
 // Tools that add things to the building.
 import { rayPlane } from '../camera.js';
-import { drawDim } from '../draw2d.js';
+import { drawCamera, drawDim, drawSight } from '../draw2d.js';
 import * as E from '../edit.js';
 import { area, dist, dot, inside, left, mad, mid, nearest, sub, unit } from '../geom.js';
 import { dimAt, dimsFor, drawDims } from '../handles.js';
@@ -473,6 +473,32 @@ export class SectionTool extends PointTool {
     if (pane !== this.pane || !this.from || !this.cur) return;
     const a = pen.at(this.from), b = pen.at(this.cur.p), d = unit(sub(b, a)), n = left(d).map(v => v * (this.flip ? 1 : -1));
     for (const p of [a, b]) pen.line([mad(p, d, -6), mad(p, n, 16), mad(p, d, 6)], { close: true, fill: theme.accent, w: 0 });
+  }
+}
+
+/** Tap where to stand, then what to look at: a 3D view of its own. */
+export const EYE = imperial => (imperial ? 1.6764 : 1.65), ANGLES = [[35, 'Narrow, 35°'], [50, 'Normal, 50°'], [65, 'Wide, 65°'], [85, 'Very wide, 85°']];
+export class CameraTool extends PointTool {
+  constructor(app, o) { super(app, { name: 'camera', label: 'Camera', where: ['plan', 'ceiling'], ...o }); }
+  prompt() { return this.from ? 'Tap what to look at' : 'Tap where to stand, or drag from there to what you want to see'; }
+  /** No snapping: the ends of walls are no place to stand. */
+  find(e) { const p = e.pane.pointAt(e.x, e.y); return p && { p: [p[0], p[1]], kind: null, guides: [] }; }
+  eye() { return this.memo('eye', EYE(U.imperial(this.units))); }
+  options() {
+    return [{ kind: 'length', label: 'Eye height', value: this.eye(), set: v => isFinite(v) && this.setMemo('eye', v) }, { kind: 'length', label: 'Look at height', value: this.memo('aim', this.eye()), set: v => isFinite(v) && this.setMemo('aim', v) },
+      { kind: 'select', label: 'View', value: this.memo('angle', 65), options: ANGLES, set: v => this.setMemo('angle', +v) }];
+  }
+  finish([a, b]) {
+    const { app, doc } = this, eye = this.eye(), like = doc.first('view', v => v.kind === '3d' && !v.eye), level = this.pane.level;
+    const id = app.edit('Camera', () => doc.add({ cat: 'view', kind: '3d', name: E.nextCamera(doc), level, eye: [...a, eye], look: [...b, this.memo('aim', eye)], angle: this.memo('angle', 65), scale: 100, detail: like?.detail || 'medium', style: like?.style || 'shaded', shadows: like?.shadows !== false }));
+    app.setTool(null); app.openView(id);
+    app.emit('note', `${doc.get(id).name} added. Drag to look around, pinch or scroll to walk`);
+  }
+  draw(pen, pane) {
+    if (pane !== this.pane || !this.cur) return;
+    const a = this.from || this.cur.p, b = this.from ? this.cur.p : [a[0], a[1] + 1], p = pen.at(a), q = pen.at(b);
+    if (this.from && dist(a, b) > 0.01) { drawSight(pen, a, b, this.memo('angle', 65)); this.sayLength(pen, a, b); }
+    drawCamera(pen, p, dist(p, q) > 1 ? unit(sub(q, p)) : [0, -1], theme.accent);
   }
 }
 

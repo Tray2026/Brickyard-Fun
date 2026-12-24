@@ -105,7 +105,7 @@ function plan(pen, pane, app) {
     }
   }
   if (!pane.hides('mark')) {
-    for (const s of doc.of('view')) if (s.kind === 'section') sectionMark(pen, s);
+    for (const s of doc.of('view')) if (s.kind === 'section') sectionMark(pen, s); else if (s.eye && s.level === lv && pane.shows(s)) cameraMark(pen, s, app.sel.has(s.id));
     elevationMarks(pen, pane, app);
   }
 }
@@ -145,6 +145,24 @@ function sectionMark(pen, s) {
     pen.circle(o, r, { color: c, w: 1.3, fill: theme.paper, id: s.id });
     pen.text(s.mark || '?', o, r * 1.05, { weight: 700, color: c === theme.note ? theme.ink : c });
   }
+}
+/** A camera, and while it is selected how much it takes in. */
+function cameraMark(pen, s, on) {
+  const p = pen.at(s.eye.slice(0, 2)), q = pen.at(s.look.slice(0, 2)), d = dist(p, q) > 1 ? unit(sub(q, p)) : [0, -1];
+  if (on) drawSight(pen, s.eye, s.look, s.angle);
+  drawCamera(pen, p, d, pen.color(s.id, theme.note), s.id);
+}
+export function drawCamera(pen, p, d, color, id) {
+  const r = Math.max(8, Math.min(12, pen.mm(3))), n = left(d);
+  pen.line([mad(p, d, r * 0.5), mad(mad(p, d, r * 1.75), n, r * 0.85), mad(mad(p, d, r * 1.75), n, -r * 0.85)], { w: 0, fill: color, close: true, id });
+  pen.circle(p, r, { color, w: 1.3, fill: theme.paper, id });
+  pen.circle(p, r * 0.38, { w: 0, fill: color });
+}
+/** What a camera at one point looking at another takes in from side to side. */
+export function drawSight(pen, eye, look, angle = 65) {
+  const v = [look[0] - eye[0], look[1] - eye[1]], t = Math.tan(angle * Math.PI / 360), side = k => pen.at([look[0] - v[1] * t * k, look[1] + v[0] * t * k]), p = pen.at([eye[0], eye[1]]);
+  pen.line([p, side(1), side(-1)], { close: true, color: theme.accent, w: 1.2 });
+  pen.line([p, pen.at([look[0], look[1]])], { color: theme.accent, w: 1, dash: [6, 4] });
 }
 function elevationMarks(pen, pane, app) {
   const b = app.main;

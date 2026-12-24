@@ -25,7 +25,7 @@ export function browserPanel(app) {
     const views = KINDS.map(([k, name]) => {
       const l = doc.of('view').filter(v => v.kind === k && hit(v.name));
       l.sort(k === 'plan' || k === 'ceiling' ? (a, b) => doc.z(a.level) - doc.z(b.level) || a.id - b.id : k === 'section' || k === 'schedule' ? (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }) : (a, b) => a.id - b.id);
-      return group('v:' + k, name, l.length, l.map(v => h('div.leaf', { class: (app.active.viewId === v.id ? 'active' : '') + (app.tabs.includes(v.id) ? ' open' : '') }, h('button', { type: 'button', title: v.name, onclick: () => { app.openView(v.id); app.ui.tuck(); }, oncontextmenu: e => { e.preventDefault(); app.ui.viewMenu(v.id, { x: e.clientX, y: e.clientY }); } }, icon(VIEW_ICON[k], 19), h('span', v.name)), h('button.dots', { type: 'button', 'aria-label': 'More for ' + v.name, onclick: e => app.ui.viewMenu(v.id, e.currentTarget) }, icon('more', 18)))), q);
+      return group('v:' + k, name, l.length, l.map(v => h('div.leaf', { class: (app.active.viewId === v.id ? 'active' : '') + (app.tabs.includes(v.id) ? ' open' : '') }, h('button', { type: 'button', title: v.name, onclick: () => { app.openView(v.id); app.ui.tuck(); }, oncontextmenu: e => { e.preventDefault(); app.ui.viewMenu(v.id, { x: e.clientX, y: e.clientY }); } }, icon(v.eye ? 'camera' : VIEW_ICON[k], 19), h('span', v.name)), h('button.dots', { type: 'button', 'aria-label': 'More for ' + v.name, onclick: e => app.ui.viewMenu(v.id, e.currentTarget) }, icon('more', 18)))), q);
     });
     const types = [...OF, ['component', 'Components']].map(([of, name]) => {
       const l = doc.types(of).filter(t => hit(t.name) || hit(t.fam || '') || (of === 'component' && hit(CATEGORIES[t.group]?.name || '')));

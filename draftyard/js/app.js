@@ -55,7 +55,7 @@ export class App {
     this.cams = new Map((ui.cams || []).filter(([id]) => ok(id)));
     this.types = { ...ui.types };
     this.tabs = (ui.tabs || []).filter(ok);
-    const views = (ui.panes || []).filter(ok), first = views[0] || meta.start || doc.first('view', v => v.kind === '3d')?.id || doc.first('view')?.id;
+    const views = (ui.panes || []).filter(ok), first = views[0] || meta.start || doc.first('view', v => v.kind === '3d' && !v.eye)?.id || doc.first('view')?.id;
     this.panes = [this.makePane(first)]; this.active = this.panes[0];
     if (views[1]) this.panes.push(this.makePane(views[1]));
     for (const p of this.panes) if (!this.tabs.includes(p.viewId)) this.tabs.push(p.viewId);
@@ -156,7 +156,7 @@ export class App {
   /** Two views side by side, or back to one. */
   tile(on = this.panes.length < 2) {
     if (on && this.panes.length < 2) {
-      const flat = this.active.kind !== '3d', other = this.tabs.find(t => t !== this.active.viewId && (this.doc.get(t).kind === '3d') === flat) || (flat ? this.doc.first('view', v => v.kind === '3d') : this.doc.first('view', v => v.kind === 'plan'))?.id;
+      const flat = this.active.kind !== '3d', other = this.tabs.find(t => t !== this.active.viewId && (this.doc.get(t).kind === '3d') === flat) || (flat ? this.doc.first('view', v => v.kind === '3d' && !v.eye) : this.doc.first('view', v => v.kind === 'plan'))?.id;
       if (!other || other === this.active.viewId) return;
       if (!this.tabs.includes(other)) this.tabs.push(other);
       this.panes.push(this.makePane(other));

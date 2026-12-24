@@ -104,7 +104,7 @@ export class Input {
   handOver(e) { this.startNav(this.pane.flat ? 'pan' : 'orbit', this.event({ clientX: this.start[0], clientY: this.start[1], pointerType: e.pointerType }, this.pane)); }
   nav(dx, dy) {
     const { cam } = this.pane;
-    if (this.mode === 'orbit' && !this.pane.flat) cam.orbit(dx * 0.0062, dy * 0.0062, this.about); else cam.pan(dx, dy, this.about);
+    if (this.mode === 'orbit' && cam.wide) cam.look(dx, dy); else if (this.mode === 'orbit' && !this.pane.flat) cam.orbit(dx * 0.0062, dy * 0.0062, this.about); else cam.pan(dx, dy, this.about);
     this.pane.toFit = false;
     this.app.invalidate();
   }
@@ -122,7 +122,7 @@ export class Input {
     const { cam, rect } = this.pane, r = this.el.getBoundingClientRect(), x = m[0] - r.left - rect.x, y = m[1] - r.top - rect.y;
     cam.pan(m[0] - g.m[0], m[1] - g.m[1], this.about);
     if (g.d > 10) cam.zoom(d / g.d, x, y, this.about);
-    if (!this.pane.flat) {
+    if (!this.pane.flat && !cam.wide) {
       let k = t - g.t; k = Math.atan2(Math.sin(k), Math.cos(k)); this.turned += k;
       if (Math.abs(this.turned) > 0.12) cam.orbit(-k, 0, this.about); // a deliberate twist
     }
