@@ -383,7 +383,7 @@ const wa=(id,name,w,h,fk,o={})=>add('Walls',id,name,w,1,h,bFrame,{fk,...o});
 wa('door1x4x6','Door with frame 1×4×6',4,18,'door',{xc:10});
 [[4,3],[4,6],[6,6]].forEach(([w,h])=>wa(`fence1x${w}x${h/3}`,`Fence 1×${w}×${h/3}`,w,h,'fence'));
 /* Technic (length runs along d) */
-[1,2,4,6,8,10,12,14,16].forEach(n=>add('Technic',`tbrick1x${n}`,`Technic brick 1×${n}`,1,n,3,bFrame,{fk:'technic',xc:3}));
+[1,2,4,6,8,10,12,14,16].forEach(n=>add('Technic',`tbrick1x${n}`,`Technic brick 1×${n}`,1,n,3,bFrame,{fk:'technic',xc:3,conns:(n===1?[0]:Array.from({length:n-1},(_,j)=>-n/2+1+j)).map(z=>({p:[0,.7,z],a:0,len:1,male:false}))}));
 
 /* Details: plants, scenery, gears, hinges, clips */
 const sph=(x,y,z,r,sy=1)=>{const g=ni(new THREE.SphereGeometry(r,16,10));g.scale(1,sy,1);g.translate(x,y,z);return g};
@@ -512,19 +512,20 @@ const meshes=new Map(),occ=new Map();
 let undo=[],redo=[];
 let mode='build',partId='brick2x4',color=4,rot=0,sel=new Set(),multi=false,stepMode=false;
 const byId=id=>bricks.find(b=>b.id===id);
-const SNAP0={grid:1,stack:true,step:1,overlap:false,hold:true};
+const SNAP0={grid:1,stack:true,step:1,overlap:false,hold:true,conn:true};
 let snap={...SNAP0};
 try{Object.assign(snap,JSON.parse(localStorage.getItem('brickyard.snap')||'{}'))}catch(e){}
 const saveSnap=()=>{try{localStorage.setItem('brickyard.snap',JSON.stringify(snap))}catch(e){}};
 const G=()=>snap.grid,snapV=v=>Math.round(v/G())*G(),floorG=v=>Math.floor(v/G()+1e-9)*G();
 function cellsOf(b){
- const o=[];
+ const o=[];if(b.f)return o;
  for(const [x,k,z] of rotCells(PM[b.p],b.r)){const X=Math.round(2*(b.x+x)),Z=Math.round(2*(b.z+z)),Y=b.y+k;o.push(X+','+Y+','+Z,(X+1)+','+Y+','+Z,X+','+Y+','+(Z+1),(X+1)+','+Y+','+(Z+1))}
  return o;
 }
 function fits(b,ign){
  const ig=ign instanceof Set?ign:new Set(ign?[ign]:[]);
  const p=PM[b.p],[W,D]=dims(p,b.r);
+ if(b.f)return Math.abs(b.x)<=HALF&&Math.abs(b.z)<=HALF&&b.y>-.5&&b.y<MAXY;
  if(b.x<-HALF||b.z<-HALF||b.x+W>HALF||b.z+D>HALF||b.y<0||b.y+p.h>MAXY)return false;
  if(snap.overlap)return true;
  return cellsOf(b).every(k=>{const v=occ.get(k);if(!v)return true;for(const id of v)if(!ig.has(id))return false;return true});
@@ -535,9 +536,101 @@ function settle(b,ign){
  for(let y=b.y+1;y+p.h<=MAXY;y++){const t={...b,y};if(fits(t,ign))return t}
  return b;
 }
+const TILT=[[0,0,0],[Math.PI/2,0,0],[Math.PI,0,0],[-Math.PI/2,0,0],[0,0,Math.PI/2],[0,0,-Math.PI/2]];
+const YAX=new THREE.Vector3(0,1,0);
+function quatOf(r,t){const q=new THREE.Quaternion().setFromAxisAngle(YAX,r*Math.PI/2);if(t)q.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(...TILT[t])));return q}
 function place(m,b){
+ if(b.f){m.position.set(b.x,b.y*U,b.z);m.quaternion.copy(quatOf(b.r,b.t||0));return}
  const p=PM[b.p],[W,D]=dims(p,b.r);
- m.position.set(b.x+W/2,b.y*U,b.z+D/2);m.rotation.y=b.r*Math.PI/2;
+ m.position.set(b.x+W/2,b.y*U,b.z+D/2);m.rotation.set(0,b.r*Math.PI/2,0);
+}
+/* ---------- Technic connections ---------- */
+const MALE_RE=/^Technic (Axle|Pin)\b/i,NOTMALE_RE=/connector|joiner|hose|hub|toggle|hole|towball socket|steering/i;
+const TECH_RE=/technic|axle|pin|bush|beam|liftarm|connector|hole|gear|wheel|hub|steering|rotor|turntable|joint|panel|link|frame/i;
+function connsOf(p){
+ if(p.conns)return p.conns;
+ if(!p.ld||!geoC[p.id])return p.conns=[];
+ const g=geoC[p.id],bb=g.boundingBox,mn=[bb.min.x,bb.min.y,bb.min.z],mx=[bb.max.x,bb.max.y,bb.max.z];
+ if(MALE_RE.test(p.name)&&!NOTMALE_RE.test(p.name)){
+  const ext=[0,1,2].map(i=>mx[i]-mn[i]),a=ext.indexOf(Math.max(...ext));
+  return p.conns=[{p:[0,1,2].map(i=>(mn[i]+mx[i])/2),a,len:ext[a],male:true}];
+ }
+ if(!TECH_RE.test(p.name))return p.conns=[];
+ return p.conns=findHoles(g,p.o||[0,0,0]);
+}
+function findHoles(g,o){
+ const P=g.attributes.position.array,nt=P.length/9,bb=g.boundingBox,mn=[bb.min.x,bb.min.y,bb.min.z],mx=[bb.max.x,bb.max.y,bb.max.z];
+ const tmn=new Float32Array(nt*3),tmx=new Float32Array(nt*3),nrm=new Float32Array(nt*3);
+ for(let t=0;t<nt;t++){const b=t*9;
+  for(let i=0;i<3;i++){tmn[t*3+i]=Math.min(P[b+i],P[b+3+i],P[b+6+i]);tmx[t*3+i]=Math.max(P[b+i],P[b+3+i],P[b+6+i])}
+  const ux=P[b+3]-P[b],uy=P[b+4]-P[b+1],uz=P[b+5]-P[b+2],vx=P[b+6]-P[b],vy=P[b+7]-P[b+1],vz=P[b+8]-P[b+2];
+  nrm[t*3]=uy*vz-uz*vy;nrm[t*3+1]=uz*vx-ux*vz;nrm[t*3+2]=ux*vy-uy*vx;}
+ const out=[];
+ // nearest hit along dir from org among triangles; returns [dist,facing]
+ function cast(org,dir,list,far){
+  let best=far,face=false;
+  for(const t of list){const b=t*9;
+   const e1x=P[b+3]-P[b],e1y=P[b+4]-P[b+1],e1z=P[b+5]-P[b+2],e2x=P[b+6]-P[b],e2y=P[b+7]-P[b+1],e2z=P[b+8]-P[b+2];
+   const px=dir[1]*e2z-dir[2]*e2y,py=dir[2]*e2x-dir[0]*e2z,pz=dir[0]*e2y-dir[1]*e2x,det=e1x*px+e1y*py+e1z*pz;
+   if(Math.abs(det)<1e-12)continue;const id=1/det,sx=org[0]-P[b],sy=org[1]-P[b+1],sz=org[2]-P[b+2];
+   const u=(sx*px+sy*py+sz*pz)*id;if(u<0||u>1)continue;
+   const qx=sy*e1z-sz*e1y,qy=sz*e1x-sx*e1z,qz=sx*e1y-sy*e1x,v=(dir[0]*qx+dir[1]*qy+dir[2]*qz)*id;if(v<0||u+v>1)continue;
+   const d=(e2x*qx+e2y*qy+e2z*qz)*id;
+   if(d>1e-4&&d<best){best=d;face=nrm[t*3]*dir[0]+nrm[t*3+1]*dir[1]+nrm[t*3+2]*dir[2]<0}
+  }
+  return best<far?[best,face]:null;
+ }
+ for(let a=0;a<3;a++){
+  const u=(a+1)%3,v=(a+2)%3,gridV=(i)=>{const r=[];for(let k=Math.ceil((mn[i]+.15-o[i])/.5);o[i]+k*.5<=mx[i]-.15;k++)r.push(o[i]+k*.5);return r};
+  for(const cu of gridV(u))for(const cv of gridV(v)){
+   const list=[];for(let t=0;t<nt;t++)if(tmx[t*3+u]>=cu-.5&&tmn[t*3+u]<=cu+.5&&tmx[t*3+v]>=cv-.5&&tmn[t*3+v]<=cv+.5)list.push(t);
+   if(list.length<8)continue;
+   let run=null;const runs=[];
+   for(let s=mn[a]+.05;s<=mx[a]-.05+1e-9;s+=.1){
+    const org=[0,0,0];org[a]=s;org[u]=cu;org[v]=cv;let ok=true,facing=0;
+    for(const [ax,sg] of [[u,1],[u,-1],[v,1],[v,-1]]){const dir=[0,0,0];dir[ax]=sg;const h=cast(org,dir,list,.46);if(!h||h[0]<.1){ok=false;break}if(h[1])facing++}
+    if(ok&&facing<3)ok=false;
+    if(ok){if(run)run[1]=s;else run=[s,s]}else if(run){runs.push(run);run=null}
+   }
+   if(run)runs.push(run);
+   const merged=[];runs.forEach(r=>{const l=merged[merged.length-1];if(l&&r[0]-l[1]<=.5)l[1]=r[1];else merged.push([...r])});
+   merged.forEach(([s0,s1])=>{const len=s1-s0+.1;if(len<.25)return;
+    if(a===1&&s0<mn[1]+.15){const org=[0,0,0];org[1]=s1;org[u]=cu;org[v]=cv;if(cast(org,[0,1,0],list,.4))return}
+    const p=[0,0,0];p[a]=(s0+s1)/2;p[u]=cu;p[v]=cv;out.push({p,a,len:Math.max(len,.4),male:false})});
+  }
+ }
+ return out;
+}
+const AX=[new THREE.Vector3(1,0,0),new THREE.Vector3(0,1,0),new THREE.Vector3(0,0,1)];
+function connect(h,pid,r0,t0){
+ if(!snap.conn||!h||h.object===base)return null;
+ const id=h.object.userData.id,B=byId(id),pa=PM[pid];if(!B||!pa)return null;
+ const ca=connsOf(pa);if(!ca.length)return null;
+ const cb=connsOf(PM[B.p]);if(!cb.length)return null;
+ const mB=meshes.get(id);mB.updateMatrixWorld();const qB=mB.getWorldQuaternion(new THREE.Quaternion());
+ const H=h.point,aMale=ca[0].male;
+ // B side: connector nearest to the tapped point
+ let best=null;
+ for(const c of cb){if(c.male===aMale)continue;
+  const P0=mB.localToWorld(new THREE.Vector3(...c.p)),d=AX[c.a].clone().applyQuaternion(qB);
+  const s=H.clone().sub(P0).dot(d),sc=Math.max(-c.len/2-.3,Math.min(c.len/2+.3,s));
+  const dist=P0.clone().addScaledVector(d,sc).distanceTo(H);
+  if(!best||dist<best.dist)best={c,P0,d,s,dist};
+ }
+ if(!best||best.dist>1.1)return null;
+ // A side: connector nearest the part's middle
+ const ctr=new THREE.Vector3();geoC[pid]?.boundingBox?.getCenter(ctr);
+ const A=ca.filter(c=>c.male!==best.c.male).sort((x,y)=>new THREE.Vector3(...x.p).distanceTo(ctr)-new THREE.Vector3(...y.p).distanceTo(ctr))[0];if(!A)return null;
+ let q=null,r=r0,t=0;
+ outer:for(const tt of [t0||0,...[0,1,3,4,5,2].filter(x=>x!==(t0||0))])for(let k=0;k<4;k++){const rr=(r0+k)%4,qq=quatOf(rr,tt);if(Math.abs(AX[A.a].clone().applyQuaternion(qq).dot(best.d))>.99){q=qq;r=rr;t=tt;break outer}}
+ if(!q)return null;
+ const LA=A.len,LB=best.c.len,need=Math.min(.5,LA,LB)*.9;
+ let s=null;
+ for(let k=-80;k<=80;k++){const c=k*.5,ov=Math.min(c+LA/2,LB/2)-Math.max(c-LA/2,-LB/2);if(ov>=need-1e-6&&(s===null||Math.abs(c-best.s)<Math.abs(s-best.s)))s=c}
+ if(s===null)return null;
+ const T=best.P0.clone().addScaledVector(best.d,s).sub(new THREE.Vector3(...A.p).applyQuaternion(q));
+ const rd=v=>Math.round(v*400)/400;
+ return{id:0,p:pid,c:color,x:rd(T.x),y:rd(T.y/U),z:rd(T.z),r,t,f:1,host:id};
 }
 function addB(b,i){
  bricks.splice(i,0,b);cellsOf(b).forEach(k=>{let v=occ.get(k);if(!v)occ.set(k,v=new Set());v.add(b.id)});
@@ -566,7 +659,7 @@ const mk=(p,c,x,y,z,r)=>({id:nid++,p,c,x,y,z,r});
 
 /* ---------- serialise ---------- */
 let missingRows=[];
-const exportModel=()=>JSON.stringify({app:'brickyard',v:1,name,base:[HALF*2,baseHex],bricks:bricks.map(b=>[b.p,b.c,b.x,b.y,b.z,b.r]).concat(missingRows)});
+const exportModel=()=>JSON.stringify({app:'brickyard',v:1,name,base:[HALF*2,baseHex],bricks:bricks.map(b=>b.f?[b.p,b.c,b.x,b.y,b.z,b.r,b.t||0]:[b.p,b.c,b.x,b.y,b.z,b.r]).concat(missingRows)});
 function loadModel(data,keepUndo){
  let o=typeof data==='string'?JSON.parse(data):data;
  if(!o||!Array.isArray(o.bricks))throw new Error('No bricks found');
@@ -576,11 +669,11 @@ function loadModel(data,keepUndo){
  let skipped=0;missingRows=[];
  o.bricks.forEach(a=>{
   if(!Array.isArray(a)){skipped++;return}
-  const [p,c,x,y,z,r]=a;
-  const okP=()=>[x*2,y,z*2,r].every(Number.isInteger);
-  if(typeof p==='string'&&p.startsWith('ld:')&&!PM[p]&&COLORS[c]&&okP()){missingRows.push([p,c,x,y,z,r]);return}
+  const [p,c,x,y,z,r,t]=a,free=a.length>=7;
+  const okP=()=>free?[x,y,z].every(Number.isFinite)&&[r,t].every(Number.isInteger)&&t>=0&&t<6:[x*2,y,z*2,r].every(Number.isInteger);
+  if(typeof p==='string'&&p.startsWith('ld:')&&!PM[p]&&COLORS[c]&&okP()){missingRows.push(a.slice(0,free?7:6));return}
   if(!PM[p]||!COLORS[c]||!okP()){skipped++;return}
-  const b=mk(p,c,x,y,z,((r%4)+4)%4);
+  const b=mk(p,c,x,y,z,((r%4)+4)%4);if(free){b.f=1;b.t=t}
   if(fits(b))addB(b,bricks.length);else skipped++;
  });
  name=String(o.name||'Untitled').slice(0,60);
@@ -652,8 +745,8 @@ function ldRegister(id,n,desc,group){
  if(!gs.length)throw new Error('empty part');
  const g=merge(gs);g.rotateX(Math.PI);g.scale(1/20,1/20,1/20);g.computeBoundingBox();
  const b=g.boundingBox,sx=b.max.x-b.min.x,sy=b.max.y-b.min.y,sz=b.max.z-b.min.z,h2=v=>Math.round(v*2)/2;
- g.translate(-h2((b.max.x+b.min.x)/2),-b.min.y,-h2((b.max.z+b.min.z)/2));g.computeBoundingBox();g.computeBoundingSphere();
- const p={id,cat:'Library',name:desc,ld:n,w:Math.max(1,Math.round(sx)),d:Math.max(1,Math.round(sz)),h:Math.max(1,Math.round((sy-.1)/U)),build:()=>({m:[]})};
+ const ox=-h2((b.max.x+b.min.x)/2),oy=-b.min.y,oz=-h2((b.max.z+b.min.z)/2);g.translate(ox,oy,oz);g.computeBoundingBox();g.computeBoundingSphere();
+ const p={id,cat:'Library',name:desc,ld:n,o:[ox,oy,oz],w:Math.max(1,Math.round(sx)),d:Math.max(1,Math.round(sz)),h:Math.max(1,Math.round((sy-.1)/U)),build:()=>({m:[]})};
  PM[id]=p;geoC[id]=g;xgeoC[id]=null;return p;
 }
 function ldLoad(id){
@@ -768,7 +861,8 @@ function hitAt(cx,cy){
  ray.setFromCamera(ndc,camera);
  return ray.intersectObjects([base,...meshes.values()],true)[0];
 }
-function target(h,pid=partId,r=rot,ign){
+function target(h,pid=partId,r=rot,ign,t0){
+ const cn=connect(h,pid,r,t0);if(cn)return cn;
  const p=PM[pid],[W,D]=dims(p,r);
  const n=h.face.normal.clone().transformDirection(h.object.matrixWorld);
  const q=h.point.clone().addScaledVector(n,.01);
@@ -812,12 +906,16 @@ function startDrag(id,cx,cy){
 function dragTo(cx,cy){
  const r=cv.getBoundingClientRect();ndc.set((cx-r.left)/r.width*2-1,-(cy-r.top)/r.height*2+1);
  ray.setFromCamera(ndc,camera);const h=ray.intersectObjects(drag.objs,true)[0];if(!h)return;
- const a=drag.anchor,t=target(h,a.p,a.r,drag.ign);
- let dx=t.x-a.x,dy=t.y-a.y,dz=t.z-a.z;
- let nb=drag.g.map(({b})=>({...b,x:b.x+dx,y:b.y+dy,z:b.z+dz}));
+ const a=drag.anchor,t=target(h,a.p,a.r,drag.ign,drag.g.length===1?a.t:undefined);
+ let nb;
+ if(drag.g.length===1){const n={...a,x:t.x,y:t.y,z:t.z,r:t.r};if(t.f){n.f=1;n.t=t.t}else{delete n.f;delete n.t}nb=[n]}
+ else{if(t.f)return;const fa=a.f?dims(PM[a.p],a.r):null;
+  let dx=t.x-(fa?a.x-fa[0]/2:a.x),dy=t.y-a.y,dz=t.z-(fa?a.z-fa[1]/2:a.z);
+  if(fa){dx=snapV(dx);dz=snapV(dz);dy=Math.round(dy)}
+  nb=drag.g.map(({b})=>({...b,x:b.x+dx,y:b.y+dy,z:b.z+dz}));}
  let ok=nb.every(n=>fits(n,drag.ign));
  if(!ok&&snap.stack)for(let k=1;k<60&&!ok;k++){const t2=nb.map(n=>({...n,y:n.y+k}));if(t2.every(n=>fits(n,drag.ign))){nb=t2;ok=true}}
- drag.nb=nb;drag.ok=ok;drag.moved=nb.some((n,i)=>n.x!==drag.g[i].b.x||n.y!==drag.g[i].b.y||n.z!==drag.g[i].b.z);
+ drag.nb=nb;drag.ok=ok;drag.moved=nb.some((n,i)=>{const o=drag.g[i].b;return n.x!==o.x||n.y!==o.y||n.z!==o.z||n.r!==o.r||n.t!==o.t||n.f!==o.f});
  nb.forEach((n,i)=>{const m=meshes.get(n.id);place(m,n);m.material=ok?drag.mats[i]:badMat});
  selG.children.forEach(c=>c.update());dirty=true;
 }
@@ -863,8 +961,8 @@ function onTap(cx,cy,pt,shift){
  const h=hitAt(cx,cy);
  const id=h&&h.object!==base?h.object.userData.id:null;
  if(mode==='build'){
-  if(!h)return;const b={...target(h),id:nid++};
-  if(fits(b)){run({del:[],add:[{b,i:bricks.length}]});if(pt==='touch')showGhost(null);else hover(cx,cy)}
+  if(!h)return;const b={...target(h),id:nid++},hst=b.host;delete b.host;
+  if(fits(b)){run({del:[],add:[{b,i:bricks.length}]});if(hst)toast('Connected');if(pt==='touch')showGhost(null);else hover(cx,cy)}
   else{toast(snap.overlap?'That spot is off the baseplate':'That spot is taken');if(pt==='touch'){showGhost(b);setTimeout(()=>showGhost(null),600)}}
  }else if(mode==='select'){
   if(!id){if(!multi&&!shift)setSel(null)}
@@ -898,7 +996,7 @@ function camAxes(){
 let lastRot=null;
 function groupBox(g){
  let x0=1e9,x1=-1e9,y0=1e9,y1=-1e9,z0=1e9,z1=-1e9;
- g.forEach(({b})=>{const p=PM[b.p],[W,D]=dims(p,b.r);x0=Math.min(x0,b.x);x1=Math.max(x1,b.x+W);z0=Math.min(z0,b.z);z1=Math.max(z1,b.z+D);y0=Math.min(y0,b.y);y1=Math.max(y1,b.y+p.h)});
+ g.forEach(({b})=>{const p=PM[b.p],[W,D]=dims(p,b.r);if(b.f){const bx=new THREE.Box3().setFromObject(meshes.get(b.id));x0=Math.min(x0,bx.min.x);x1=Math.max(x1,bx.max.x);z0=Math.min(z0,bx.min.z);z1=Math.max(z1,bx.max.z);y0=Math.min(y0,Math.floor(bx.min.y/U));y1=Math.max(y1,Math.ceil(bx.max.y/U));return}x0=Math.min(x0,b.x);x1=Math.max(x1,b.x+W);z0=Math.min(z0,b.z);z1=Math.max(z1,b.z+D);y0=Math.min(y0,b.y);y1=Math.max(y1,b.y+p.h)});
  return{x0,x1,y0,y1,z0,z1};
 }
 function moveSel(a){
@@ -913,7 +1011,7 @@ function moveSel(a){
  if(a==='dup'){
   const opts=[[0,bx.y1-bx.y0,0],[bx.x1-bx.x0,0,0],[bx.x0-bx.x1,0,0],[0,0,bx.z1-bx.z0],[0,0,bx.z0-bx.z1]];
   for(const [dx,dy,dz] of opts){
-   const nb=g.map(({b})=>mk(b.p,b.c,b.x+dx,b.y+dy,b.z+dz,b.r));
+   const nb=g.map(({b})=>({...b,id:nid++,x:b.x+dx,y:b.y+dy,z:b.z+dz}));
    if(nb.every(n=>fits(n))){run({del:[],add:nb.map((b,k)=>({b,i:bricks.length+k}))});setSel(nb.map(b=>b.id));return}
   }
   toast('No room to copy');return;
@@ -924,14 +1022,15 @@ function moveSel(a){
  else if(a==='f')fn=sh(f[0],0,f[1]);else if(a==='b')fn=sh(-f[0],0,-f[1]);
  else if(a==='r')fn=sh(r[0],0,r[1]);else if(a==='l')fn=sh(-r[0],0,-r[1]);
  else if(a==='rot'){
-  if(g.length===1)fn=b=>{const p=PM[b.p],[W,D]=dims(p,b.r),nr=(b.r+1)%4,[W2,D2]=dims(p,nr);return{...b,r:nr,x:b.x+Math.floor((W-W2)/2),z:b.z+Math.floor((D-D2)/2)}};
+  if(g.length===1)fn=b=>{if(b.f)return{...b,r:(b.r+1)%4};const p=PM[b.p],[W,D]=dims(p,b.r),nr=(b.r+1)%4,[W2,D2]=dims(p,nr);return{...b,r:nr,x:b.x+Math.floor((W-W2)/2),z:b.z+Math.floor((D-D2)/2)}};
   else{const key=[...sel].sort().join(',')+'@'+undo.length;
    if(!lastRot||lastRot.key!==key)lastRot={cx:snapV((bx.x0+bx.x1)/2),cz:snapV((bx.z0+bx.z1)/2)};
    const {cx,cz}=lastRot;lastRot.key=[...sel].sort().join(',')+'@'+(undo.length+1);
-   fn=b=>{const [W]=dims(PM[b.p],b.r);return{...b,r:(b.r+1)%4,x:cx-cz+b.z,z:cz+cx-b.x-W}}}
+   fn=b=>{if(b.f)return{...b,r:(b.r+1)%4,x:cx-cz+b.z,z:cz+cx-b.x};const [W]=dims(PM[b.p],b.r);return{...b,r:(b.r+1)%4,x:cx-cz+b.z,z:cz+cx-b.x-W}}}
  }
  if(!fn)return;
  const nb=g.map(({b})=>fn(b));
+ if(a==='rot'&&g.length===1&&g[0].b.f){run({del:g,add:[{b:nb[0],i:g[0].i}]});return}
  if(nb.every(n=>fits(n,sel)))run({del:g,add:g.map(({i},k)=>({b:nb[k],i}))});else toast('Blocked');
 }
 $('#selp').onclick=e=>{const b=e.target.closest('[data-mv]');if(b)moveSel(b.dataset.mv)};
@@ -1023,6 +1122,7 @@ const SNAPUI=[
  ['stack','When a spot is taken',[[true,'Stack on top'],[false,'Show as blocked']],'Stack on top lifts the part onto whatever is already there.'],
  ['step','Up and Down move by',[[1,'1 plate'],[3,'1 brick']],''],
  ['overlap','Parts can overlap',[[false,'No'],[true,'Yes']],'Turn on to push odd-shaped library parts into each other.'],
+ ['conn','Technic connections',[[true,'Snap into holes'],[false,'Off']],'Axles and pins snap into the holes of Technic parts, and parts with holes slide onto axles. Connected parts can sit at any height and can stand upright.'],
  ['hold','Drag in Build mode',[[true,'Press and hold'],[false,'Off']],'In Select mode you can always drag a part. Dragging a selected part moves the whole selection.']
 ];
 function renderSnap(){
@@ -1085,7 +1185,7 @@ let boot=null;try{const s=LS.get('brickyard.cur');boot=s?JSON.parse(s):sample();
 if(boot&&boot.bricks.some(a=>String(a[0]).startsWith('ld:')))loadModelAsync(boot).then(()=>{undo=[];redo=[];changed();frame(false)});
 undo=[];redo=[];changed();
 frame(false);
-window.brickyard={bricks:()=>bricks,screenOf:id=>{const m=meshes.get(id),v=new THREE.Vector3();new THREE.Box3().setFromObject(m).getCenter(v);v.y=m.position.y+PM[byId(id).p].h*U;v.project(camera);const r=cv.getBoundingClientRect();return[r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]},get snap(){return snap},setSnap(o){Object.assign(snap,o)},ldLoad,loadModelAsync,loadIndex,moveSel,setSel,get sel(){return sel},get HALF(){return HALF},PARTS,PM,loadModel,exportModel,cellsOf:b=>cellsOf(b),fits:b=>fits(b),frame,setMode,COLORS};
+window.brickyard={connsOf,connect,quatOf,hitAt,meshOf:id=>meshes.get(id),screenOfV:v=>{v=v.clone().project(camera);const r=cv.getBoundingClientRect();return[r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]},bricks:()=>bricks,screenOf:id=>{const m=meshes.get(id),v=new THREE.Vector3();new THREE.Box3().setFromObject(m).getCenter(v);v.y=m.position.y+PM[byId(id).p].h*U;v.project(camera);const r=cv.getBoundingClientRect();return[r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]},get snap(){return snap},setSnap(o){Object.assign(snap,o)},ldLoad,loadModelAsync,loadIndex,moveSel,setSel,get sel(){return sel},get HALF(){return HALF},PARTS,PM,loadModel,exportModel,cellsOf:b=>cellsOf(b),fits:b=>fits(b),frame,setMode,COLORS};
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
 }
 </script>
