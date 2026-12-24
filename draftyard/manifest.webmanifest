@@ -15,5 +15,5 @@
     { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
     { "src": "icons/icon-mask-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
-  "file_handlers": [{ "action": "./", "accept": { "application/x-draftyard": [".draftyard"], "application/x-revit": [".rvt", ".rfa"] } }]
+  "file_handlers": [{ "action": "./", "accept": { "application/x-draftyard": [".draftyard"], "application/x-revit": [".rvt", ".rfa"], "model/obj": [".obj"] } }]
 }

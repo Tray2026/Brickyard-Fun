@@ -95,7 +95,7 @@ export function addFamily(doc, { name, key, info, said, pos, nrm, idx, edge, par
 
   // ---- Its types ----
 
-  const old = doc.of('type').filter(t => t.from === fam && t.of === of), ids = [], stretched = [];
+  const old = doc.of('type').filter(t => t.from === fam && t.of === of && !t.obj), ids = [], stretched = [];
   doc.blobs.set(key, { pos, nrm, idx, edge, props: {} });
   list.forEach((t, i) => {
     const l = rowsOf(t), solids = l.filter(r => !said.solids[r[0]].line);

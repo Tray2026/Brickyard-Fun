@@ -55,7 +55,12 @@ export function editType(app, id) {
       ceiling: () => [{ kind: 'length', label: 'Grid of tiles', value: t.grid, empty: 'None', set: v => set('Change type', { grid: v > 0.05 ? v : undefined }) }],
     }[t.of]?.().filter(Boolean) || [];
     // What was drawn in Revit keeps its shape, so its sizes are all there is to change.
-    if (t.proto?.fit) { const kept = rows.filter(r => r.kind === 'length'); rows.length = 0; rows.push(...kept); }
+    if (t.proto?.fit) { const kept = rows.filter(r => r.kind === 'length'); rows.length = 0; rows.push(...kept, ...(t.obj ? objectMaterials() : [])); }
+    /** What an imported object is made of, each to be changed for another. */
+    function objectMaterials() {
+      const { p } = t.proto, own = [...new Set(p.filter(r => r[3]).map(r => r[7]))].slice(0, 24);
+      return own.map((m, i) => ({ kind: 'select', label: own.length > 1 ? `Material ${i + 1}` : 'Material', value: m || '', options: mats, set: v => set('Change material', { proto: { ...t.proto, p: p.map(r => (r[3] && r[7] === m ? r.map((x, c) => (c === 7 ? +v : x)) : r)) } }) }));
+    }
     const layers = t.layers && (() => {
       const put = (label, f) => { const l = t.layers.map(y => ({ ...y })); f(l); set(label, { layers: l }); }, last = t.layers.length - 1;
       return h('div.layers', h('h3', t.of === 'wall' ? 'Layers, outside to inside' : 'Layers, top to bottom'), t.layers.map((y, i) => {
@@ -70,6 +75,7 @@ export function editType(app, id) {
 }
 /** Where the shape of a type from a Revit family comes from, and whether it is stretched. */
 function fromFamily(t) {
+  if (t.obj) return `Its shape comes from “${t.from}.obj”. Changing one size leaves the others as they are.`;
   const { x, y, z, wall } = t.proto.fit, off = (v, n) => n > 0 && Math.abs(v[1] - v[0] - n) > 1.5e-3, not = off(x, t.w) || off(z, t.h) || (!wall && off(y, t.d));
   return `Its shape comes from the Revit family “${t.from}”.` + (not ? ` A family file keeps the shape of one size only${t.like && t.like !== t.from ? `, “${t.like}”` : ''}, so this is that one stretched. Frames and edges keep their width.` : '');
 }

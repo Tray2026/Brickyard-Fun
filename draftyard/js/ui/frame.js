@@ -57,7 +57,7 @@ export function logo(size) {
 }
 export function fileMenu(app, at) {
   const i = (n, more) => ({ label: COMMANDS[n].label, icon: COMMANDS[n].icon, key: keyName(COMMANDS[n].key), run: () => app.run(n), disabled: !usable(app, n), ...more });
-  menu(at, [i('home', { label: 'All projects' }), { label: 'New project', icon: 'new', run: () => app.ui.newProject() }, i('open', { label: 'Open…' }), i('family', { label: 'Load Revit families…' }), '-', i('save', { label: 'Save a copy' }), i('ifc', { label: 'Export IFC for Revit' }), i('picture', { label: 'Save a picture' }), app.active?.table && { label: 'Export table as CSV', icon: 'table', run: () => app.ui.csv() }, '-', i('project'), app.meta?.report && i('report'), i('settings'), i('help')]);
+  menu(at, [i('home', { label: 'All projects' }), { label: 'New project', icon: 'new', run: () => app.ui.newProject() }, i('open', { label: 'Open…' }), i('family', { label: 'Load Revit families…' }), i('obj', { label: 'Import OBJ…' }), '-', i('save', { label: 'Save a copy' }), i('ifc', { label: 'Export IFC for Revit' }), i('picture', { label: 'Save a picture' }), app.active?.table && { label: 'Export table as CSV', icon: 'table', run: () => app.ui.csv() }, '-', i('project'), app.meta?.report && i('report'), i('settings'), i('help')]);
 }
 
 // ---- View tabs ----

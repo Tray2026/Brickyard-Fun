@@ -34,13 +34,15 @@ function through([a, b], T, unit) {
  * What to do to a shape kept as `fit` says, to make it `w` wide, `h` high and
  * `d` deep: a function for its solids and one for the lines a plan has for it,
  * or null if it is that size already. `fit` is {x, y, z}, each [from, to], and
- * for what stands in a wall, whose faces are then `y`, {wall, unit}.
+ * for what stands in a wall, whose faces are then `y`, {wall, unit}. With `even`, all
+ * of it gives alike, as is right for what has no frame.
  */
-export function stretch({ x, y, z, wall, unit }, { w, h, d }) {
-  const cx = (x[0] + x[1]) / 2, cy = (y[0] + y[1]) / 2, W = w || x[1] - x[0], H = h || z[1] - z[0], D = d || y[1] - y[0];
-  const f = [framed(x, cx - W / 2, cx + W / 2), wall ? through(y, D, unit) : framed(y, cy - D / 2, cy + D / 2), framed(z, z[0], z[0] + H)];
+export function stretch({ x, y, z, wall, unit, even }, { w, h, d }) {
+  const cx = (x[0] + x[1]) / 2, cy = (y[0] + y[1]) / 2, W = w || x[1] - x[0], H = h || z[1] - z[0], D = d || y[1] - y[0], fit = even ? ([a, b], p, q) => (b - a > 1e-9 ? along([[a, p], [b, q]]) : null) : framed;
+  const f = [fit(x, cx - W / 2, cx + W / 2), wall ? through(y, D, unit) : fit(y, cy - D / 2, cy + D / 2), fit(z, z[0], z[0] + H)];
   if (!f.some(Boolean)) return null;
   const move = g => src => { const o = new Float32Array(src); for (let i = 0; i < o.length; i++) { const k = g[i % 3]; if (k) o[i] = k(o[i]); } return o; };
+  if (even) return { solid: move(f), line: move(f) };
   // A door swings as far as it is wide, so that arcs stay round.
   const s = W / (x[1] - x[0]), side = v => (v > y[1] ? y[1] : v < y[0] ? y[0] : v), sy = v => { const b = side(v); return (f[1] ? f[1](b) : b) + (v - b) * s; };
   return { solid: move(f), line: move([v => cx + (v - cx) * s, wall ? sy : f[1], null]) };

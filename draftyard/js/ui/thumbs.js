@@ -44,6 +44,14 @@ function paintType(app, t, cv, dpr) {
   raster(M.done(), c, cv.width, cv.height, yaw, pitch);
 }
 
+/** Any shape made of parts, drawn as a type is. */
+export function shapePicture(parts, w, h) {
+  const dpr = Math.min(2, window.devicePixelRatio || 1), cv = document.createElement('canvas');
+  cv.width = w * dpr; cv.height = h * dpr; cv.style.width = w + 'px'; cv.style.height = h + 'px'; cv.className = 'thumb';
+  raster(together(parts), cv.getContext('2d'), cv.width, cv.height, -0.6, 0.42);
+  return cv;
+}
+
 /** A shape's parts as one mesh, which is what raster takes. */
 function together(parts) {
   const n = k => parts.reduce((s, p) => s + p[k].length, 0), g = { pos: new Float32Array(n('pos')), col: new Uint32Array(n('pos') / 3), fl: 0, idx: new Uint32Array(n('idx')), glass: new Uint32Array(n('glass')), edge: new Float32Array(n('edge')), ef: 0 };

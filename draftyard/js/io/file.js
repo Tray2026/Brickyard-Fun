@@ -33,11 +33,12 @@ export function kindOf(bytes, name = '') {
   if (s.startsWith('ISO-10303-21')) return 'ifc';
   if (s.startsWith('PK')) return 'zip';
   if (/^AC10\d\d/.test(s)) return 'dwg';
-  return 'other';
+  return ext === 'obj' || ext === 'mtl' ? ext : 'other';
 }
 export const WHAT_IT_IS = {
-  ifc: 'This is an IFC file. Draftyard can write IFC but can’t open it yet.', zip: 'There is no Revit file (.rvt or .rfa) or Draftyard project in this zip.', dwg: 'This is an AutoCAD drawing. Draftyard opens Revit files (.rvt and .rfa) and its own projects.',
-  other: 'Draftyard can’t open this kind of file. It opens Revit projects (.rvt), Revit families (.rfa) and its own projects (.draftyard).',
+  ifc: 'This is an IFC file. Draftyard can write IFC but can’t open it yet.', zip: 'There is no Revit file (.rvt or .rfa), OBJ file or Draftyard project in this zip.', dwg: 'This is an AutoCAD drawing. Draftyard opens Revit files (.rvt and .rfa) and its own projects.',
+  mtl: 'This holds the materials of an OBJ file. Choose it together with the .obj it belongs to.',
+  other: 'Draftyard can’t open this kind of file. It opens Revit projects (.rvt), Revit families (.rfa), OBJ files (.obj) and its own projects (.draftyard).',
 };
 
 // Shown inside Claude, a page can't start a download: it has to ask, and only common kinds of file are let through.

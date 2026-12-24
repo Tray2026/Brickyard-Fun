@@ -54,6 +54,18 @@ symbol. Loading a family again updates what is already placed.
   from 2014, 2015, 2018 and 2020; not with furniture, nor with families saved by 2021 or later.
 - Beams and other families drawn along a line, profiles, tags, title blocks and detail items can't be loaded.
 
+## Importing OBJ files
+
+Import OBJ (Insert tab, File menu, or the foot of the component picker) brings in 3D models (`.obj`), several at
+once or in a zip. Each becomes a component to place like furniture, and importing one again under the same name
+updates those already placed.
+
+- An OBJ doesn't say what it counts in or which way is up, so Draftyard guesses, shows a picture and asks.
+- Colours are in a separate `.mtl` file: choose it together with the `.obj`, or add it when asked. Pictures
+  (textures) aren't painted on; their average colour is used.
+- They are components only: an OBJ can't be made into a wall, or a door that cuts its own opening.
+- Curves, lines, points and colours given to single points are left out.
+
 ## Working on it
 
 Plain ES modules, no build step. Serve the folder with any web server, for example

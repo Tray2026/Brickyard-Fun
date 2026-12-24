@@ -331,3 +331,6 @@ table.keys { border-collapse: collapse; width: 100%; } table.keys td { padding: 
   .lev { grid-template-columns: minmax(0, 1fr) minmax(0, .9fr) auto 36px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation-duration: .01ms !important; } .bar.busy i { width: 100% !important; opacity: .5; } }
+.objs { display: grid; gap: 8px; } .objpic { text-align: center; } .objpic canvas { display: block; margin: 0 auto; max-width: 100%; height: auto !important; }
+.objlist { display: grid; gap: 6px; max-height: 230px; overflow: auto; } .objlist > div { display: grid; grid-template-columns: 92px minmax(0, 1fr); align-items: center; column-gap: 12px; }
+.objlist canvas { grid-row: span 2; } .objlist b { align-self: end; overflow-wrap: anywhere; } .objlist small { align-self: start; grid-column: 2; }

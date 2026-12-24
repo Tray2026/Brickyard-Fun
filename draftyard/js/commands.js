@@ -21,6 +21,7 @@ export const COMMANDS = {
   opening: tool('Opening', 'opening', 'OP', a => new HostedTool(a, { name: 'opening', label: 'Opening' })),
   component: tool('Component', 'component', 'CM', a => new ComponentTool(a), { tip: 'Furniture, kitchens, bathrooms, lights, trees, cars' }),
   family: { label: 'Load family', icon: 'rvt', key: 'LF', tip: 'Bring in Revit families (.rfa): doors, windows, furniture and more', run: a => a.ui.loadFamilies() },
+  obj: { label: 'Import OBJ', icon: 'sectionbox', key: 'OB', tip: 'Bring in 3D models (.obj) to place like furniture', run: a => a.ui.importObjects() },
   column: tool('Column', 'column', 'CL', a => new ColumnTool(a)),
   beam: tool('Beam', 'beam', 'BM', a => new LineTool(a, { name: 'beam', label: 'Beam', where: ['plan', 'ceiling', '3d'] })),
   floor: tool('Floor', 'floor', 'SB', a => new SlabTool(a, { name: 'floor' })),
@@ -115,7 +116,7 @@ export const COMMANDS = {
 
 export const RIBBON = [
   ['Architecture', [['wall', 'curtain', 'door', 'window', 'opening'], ['floor', 'ceiling', 'roof'], ['stair', 'railing', 'column'], ['component', 'family'], ['room', 'separator'], ['level', 'grid']]],
-  ['Insert', [['family'], ['component', 'door', 'window', 'column']]],
+  ['Insert', [['family', 'obj'], ['component', 'door', 'window', 'column']]],
   ['Structure', [['column', 'beam', 'foundation'], ['wall', 'floor'], ['grid', 'level']]],
   ['Annotate', [['dim', 'text', 'line'], ['measure'], ['section']]],
   ['View', [['view3d', 'newPlan', 'newCeiling', 'section', 'elevations', 'newSchedule'], ['duplicate', 'tile'], ['visibility', 'reveal'], ['sun', 'sectionBox'], ['picture']]],

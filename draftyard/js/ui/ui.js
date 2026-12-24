@@ -136,7 +136,8 @@ export class UI {
     try {
       const head = new Uint8Array(await file.slice(0, 64).arrayBuffer()), kind = kindOf(head, file.name);
       if (kind === 'revit') { await this.openRevit(file); return; }
-      if (kind === 'zip') { const inner = await this.fromZip(file); if (inner !== undefined) { if (Array.isArray(inner)) await this.loadFamilies(inner); else if (inner) await this.openFile(inner); return; } }
+      if (kind === 'obj') { await this.importObjects([file]); return; }
+      if (kind === 'zip') { const inner = await this.fromZip(file); if (inner !== undefined) { if (inner === 'obj') await this.importObjects([file]); else if (Array.isArray(inner)) await this.loadFamilies(inner); else if (inner) await this.openFile(inner); return; } }
       if (kind !== 'draftyard') { dialog('Can’t open ' + file.name, h('p', WHAT_IT_IS[kind]), [{ label: 'OK', primary: true }], { cls: 'small' }); return; }
       await this.save(true);
       const p = await unpack(new Uint8Array(await file.arrayBuffer()));
@@ -147,6 +148,7 @@ export class UI {
   async loadFamilies(files) {
     files = files || await choose(true);
     if (!files?.length) return;
+    if (files.some(f => /\.obj$/i.test(f.name))) { await this.importObjects(files); return; }
     const all = [], odd = [];
     try {
       for (const f of files) {
@@ -160,10 +162,18 @@ export class UI {
     const go = async () => { const { loadFamilies } = await import('../io/rvt.js'); await loadFamilies(this, all, { progress, dialog, note }); };
     if (this.atHome || !this.app.doc) this.newProject(go); else await go();
   }
-  /** The file to open in a zip, or all of them if they are families: undefined if it has none, null if they changed their mind. */
+  /** Bring 3D models (.obj) into this project, with the materials and pictures chosen along with them, or in zips. */
+  async importObjects(files) {
+    files = files || await choose(true);
+    if (!files?.length) return;
+    const go = async () => { const { importObjects } = await import('../io/obj-import.js'); await importObjects(this, files, { progress, dialog, note, choose }); };
+    if (files.every(f => /\.rfa$/i.test(f.name))) await this.loadFamilies(files);
+    else if (this.atHome || !this.app.doc) this.newProject(go); else await go();
+  }
+  /** The file to open in a zip, or all of them if they are families: undefined if it has none, null if they changed their mind, 'obj' if what it has is 3D models. */
   async fromZip(file) {
     const { unzip, worthOpening } = await import('../io/zip.js'), list = worthOpening(await unzip(file));
-    if (!list.length) return undefined;
+    if (!list.length) return (await unzip(file)).some(f => /\.obj$/i.test(f.name)) ? 'obj' : undefined;
     if (list.length > 1 && list.every(f => /\.rfa$/i.test(f.name))) return Promise.all(list.map(f => f.open()));
     const it = list.length === 1 ? list[0] : await askWhich('Open which file?', list.map(f => [f, f.name, f.size > 1e6 ? Math.round(f.size / 1e6) + ' MB' : Math.ceil(f.size / 1e3) + ' KB']));
     if (!it) return null;
@@ -188,7 +198,13 @@ export class UI {
     addEventListener('dragenter', e => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { deep++; document.body.classList.add('dropping'); } });
     addEventListener('dragleave', () => { if (deep && !--deep) document.body.classList.remove('dropping'); });
     addEventListener('dragover', e => { if (deep) e.preventDefault(); });
-    addEventListener('drop', e => { e.preventDefault(); deep = 0; document.body.classList.remove('dropping'); const l = [...(e.dataTransfer?.files || [])]; if (l.length > 1 && l.every(f => /\.rfa$/i.test(f.name))) this.loadFamilies(l); else if (l[0]) this.openFile(l[0]); });
+    addEventListener('drop', e => { e.preventDefault(); deep = 0; document.body.classList.remove('dropping'); this.take([...(e.dataTransfer?.files || [])]); });
+  }
+  /** Files that came all at once, dropped here or opened with Draftyard. */
+  take(l) {
+    if (l.some(f => /\.obj$/i.test(f.name))) this.importObjects(l);
+    else if (l.length > 1 && l.every(f => /\.rfa$/i.test(f.name))) this.loadFamilies(l);
+    else if (l[0]) this.openFile(l[0]);
   }
 
   // ---- Dialogs ----
