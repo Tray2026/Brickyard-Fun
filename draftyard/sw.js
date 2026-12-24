@@ -28,7 +28,7 @@ const FILES = {
   'js/build/walls.js': 'c080be3296',
   'js/camera.js': '9d08c3ce40',
   'js/catalog.js': 'f2021df6cb',
-  'js/commands.js': 'e5e133f9b4',
+  'js/commands.js': 'd8766166e9',
   'js/cut.js': '998b3d1462',
   'js/dims.js': '6f4fa25f1b',
   'js/doc.js': '6d344a2444',

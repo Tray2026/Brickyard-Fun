@@ -115,6 +115,7 @@ export const COMMANDS = {
 
 export const RIBBON = [
   ['Architecture', [['wall', 'curtain', 'door', 'window', 'opening'], ['floor', 'ceiling', 'roof'], ['stair', 'railing', 'column'], ['component', 'family'], ['room', 'separator'], ['level', 'grid']]],
+  ['Insert', [['family'], ['component', 'door', 'window', 'column']]],
   ['Structure', [['column', 'beam', 'foundation'], ['wall', 'floor'], ['grid', 'level']]],
   ['Annotate', [['dim', 'text', 'line'], ['measure'], ['section']]],
   ['View', [['view3d', 'newPlan', 'newCeiling', 'section', 'elevations', 'newSchedule'], ['duplicate', 'tile'], ['visibility', 'reveal'], ['sun', 'sectionBox'], ['picture']]],

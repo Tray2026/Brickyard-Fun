@@ -42,7 +42,7 @@ open or link the IFC there.
 
 ## Loading Revit families
 
-Load family (Architecture tab, File menu, or the foot of the door, window, component and column pickers)
+Load family (Insert and Architecture tabs, File menu, or the foot of the door, window, component and column pickers)
 brings `.rfa` files into the open project, several at once or in a zip. Doors and windows then go in walls
 and everything else stands on a level, with the family's types, materials and, where it has one, its plan
 symbol. Loading a family again updates what is already placed.
