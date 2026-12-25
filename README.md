@@ -12,6 +12,6 @@ from the [gkjohnson/ldraw-parts-library](https://github.com/gkjohnson/ldraw-part
 mirror. Printed/pattern parts, stickers, minifigure and figure parts are not included.
 `ldraw-index.json` lists the included parts. `elements.json` maps about 46,000
 element IDs to those parts and a matching colour; it is built by `tools/build_elements.py`
-from [Rebrickable](https://rebrickable.com/downloads/)'s element data. `LDrawLoader.js` is from three.js (MIT).
+from [Rebrickable](https://rebrickable.com/downloads/)'s element data, and `sets/21361.json` (the Current set section) from its set inventory data (`tools/build_set.py`). `LDrawLoader.js` is from three.js (MIT).
 
 Brickyard is an independent project and is not affiliated with any toy company.

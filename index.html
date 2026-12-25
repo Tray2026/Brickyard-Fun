@@ -45,7 +45,8 @@ aside{grid-area:side;display:flex;flex-direction:column;border-right:1px solid v
 #cats button{height:34px;padding:0 11px;border-radius:17px;background:var(--soft);font-size:14px;font-weight:500}
 #cats button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
 #parts{flex:1;overflow-y:auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:6px 10px 16px;align-content:start;-webkit-overflow-scrolling:touch}
-#parts button{display:flex;flex-direction:column;align-items:center;padding:6px 4px 8px;border-radius:12px;border:2px solid transparent;background:var(--soft);font-size:13px;line-height:1.2;text-align:center;color:var(--mut)}
+#parts .qty{position:absolute;top:5px;right:6px;font-size:12px;font-weight:600;color:var(--ink);background:var(--bg);border-radius:8px;padding:1px 6px}
+#parts button{position:relative;display:flex;flex-direction:column;align-items:center;padding:6px 4px 8px;border-radius:12px;border:2px solid transparent;background:var(--soft);font-size:13px;line-height:1.2;text-align:center;color:var(--mut)}
 #parts .none,#parts .sub{grid-column:1/-1;font-size:14px;color:var(--mut);padding:8px 2px;margin:0}
 #parts .sub{font-weight:500;color:var(--ink);padding-top:14px}
 #parts small{display:block;font-size:11px;opacity:.7}
@@ -430,7 +431,9 @@ dt('clip1x1','Plate 1×1 with clip',1,1,1,bClip);dt('bar1x2','Plate 1×2 with ba
 dt('antenna1x1x4','Antenna 1×1×4',1,1,12,bAntenna,{occ:occRound});dt('lamp1x1x6','Lamp post 1×1×6',1,1,18,bLamp,{xc:25,occ:occRound});
 
 const PM={};PARTS.forEach(p=>PM[p.id]=p);
-const CATS=[...new Set(PARTS.map(p=>p.cat)),'Library'];
+const CATS=[...new Set(PARTS.map(p=>p.cat)),'Library','Current set'];
+const SETNUM='21361';let setData=null,setP=null;
+function loadSet(){if(setData)return Promise.resolve(setData);return setP||(setP=fetch('sets/'+SETNUM+'.json').then(r=>{if(!r.ok)throw new Error('set');return r.json()}).then(o=>setData=o).catch(e=>{setP=null;throw e}))}
 
 THREE.ColorManagement.legacyMode=false;
 
@@ -832,7 +835,7 @@ async function loadModelAsync(data){
 /* ---------- UI: palette ---------- */
 let cat='Bricks',query='';
 function renderCats(){
- $('#cats').innerHTML=CATS.map(c=>`<button data-c="${c}" aria-pressed="${!query&&c===cat}">${c} <small>${c==='Library'?(ldIndex?ldIndex.length.toLocaleString():'4,000+'):PARTS.filter(p=>p.cat===c).length}</small></button>`).join('');
+ $('#cats').innerHTML=CATS.map(c=>`<button data-c="${c}" aria-pressed="${!query&&c===cat}">${c} <small>${c==='Current set'?(setData?setData.parts.length:''):c==='Library'?(ldIndex?ldIndex.length.toLocaleString():'4,000+'):PARTS.filter(p=>p.cat===c).length}</small></button>`).join('');
 }
 let libCat='',libShow=60,elMap=null,elP=null;
 function loadElements(){
@@ -861,6 +864,15 @@ function renderParts(){
    if(lib.length)html+=`<p class="sub">Library · ${lib.length.toLocaleString()} matches</p>`+lib.slice(0,libShow).map(tileL).join('')+(lib.length>libShow?'<button class="more" data-more="1">Show more</button>':'');
   }else if(ldOK())loadIndex().then(()=>{renderCats();renderParts()}).catch(()=>{});
   if(!html)html='<p class="none">No parts match that search.</p>';
+ }else if(cat==='Current set'){
+  if(!ldOK())html='<p class="none">The current set works in the Brickyard website and Home Screen app, not inside Claude.</p>';
+  else if(!setData||!ldIndex){html='<p class="none">Loading the set’s parts…</p>';Promise.all([loadSet(),loadIndex()]).then(()=>{renderCats();if(cat==='Current set')renderParts()}).catch(()=>{if(cat==='Current set')el.innerHTML='<p class="none">Couldn’t load the set’s parts. Check your connection and try again.</p>'})}
+  else{
+   const by=new Map(ldIndex.map(e=>[e.n,e]));
+   html=`<p class="sub">Current building set · Set ${esc2(setData.set)}<br><small>${setData.parts.length} kinds of part, ${setData.pieces.toLocaleString()} pieces. Tapping one picks its colour too.</small></p>`+
+    setData.parts.map(([n,ci,qn])=>{const e=by.get(n);return e?tileL(e,ci).replace(/<\/button>$/,`<b class="qty">×${qn}</b></button>`):''}).join('')+
+    (setData.skipped?`<p class="none">${setData.skipped} more pieces from this set are newer shapes that aren’t in the parts library yet. Parts and quantities: Rebrickable.com data.</p>`:'');
+  }
  }else if(cat==='Library'){
   if(!ldOK())html='<p class="none">The parts library works in the Brickyard website and Home Screen app, not inside Claude.</p>';
   else if(!ldIndex){html='<p class="none">Loading the parts library…</p>';loadIndex().then(()=>{renderCats();renderParts()}).catch(()=>{el.innerHTML='<p class="none">Couldn’t load the parts library. Check your connection and try again.</p>'})}
@@ -878,7 +890,7 @@ let lazyIO=null;
 function lazyThumbs(){
  if(lazyIO)lazyIO.disconnect();
  lazyIO=new IntersectionObserver(es=>es.forEach(en=>{if(!en.isIntersecting)return;const img=en.target;lazyIO.unobserve(img);
-  ldLoad(img.dataset.lazy).then(p=>{img.src=thumb(p.id,Math.min(color,COLORS.length-1))}).catch(()=>{img.closest('button').classList.add('fail')})}),{root:$('#parts'),rootMargin:'200px'});
+  ldLoad(img.dataset.lazy).then(p=>{const dc=img.closest('button').dataset.col;img.src=thumb(p.id,dc!=null?+dc:Math.min(color,COLORS.length-1))}).catch(()=>{img.closest('button').classList.add('fail')})}),{root:$('#parts'),rootMargin:'200px'});
  document.querySelectorAll('#parts img[data-lazy]').forEach(i=>lazyIO.observe(i));
 }
 function renderColors(){
@@ -1353,7 +1365,7 @@ let boot=null;try{const s=LS.get('brickyard.cur');boot=s?JSON.parse(s):sample();
 if(boot&&boot.bricks.some(a=>String(a[0]).startsWith('ld:')))loadModelAsync(boot).then(()=>{undo=[];redo=[];changed();frame(false)});
 undo=[];redo=[];changed();
 frame(false);
-window.__cam=c=>{controls.target.copy(c);camera.position.copy(c).add(new THREE.Vector3(3,3.5,4));controls.update();dirty=true};window.brickyard={pointsOf,worldPoints,get sp(){return sp},snapTap,dbgDrag:()=>drag&&{ok:drag.ok,nb:drag.nb,lift:!!drag.lift},geoOf:id=>geoC[id],connsOf,connect,quatOf,hitAt,meshOf:id=>meshes.get(id),screenOfV:v=>{v=v.clone().project(camera);const r=cv.getBoundingClientRect();return[r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]},bricks:()=>bricks,screenOf:id=>{const m=meshes.get(id),v=new THREE.Vector3(),bx=new THREE.Box3().setFromObject(m);bx.getCenter(v);v.y=byId(id).f?bx.max.y:m.position.y+PM[byId(id).p].h*U;v.project(camera);const r=cv.getBoundingClientRect();return[r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]},get snap(){return snap},setSnap(o){Object.assign(snap,o)},ldLoad,loadModelAsync,loadIndex,moveSel,setSel,get sel(){return sel},get HALF(){return HALF},PARTS,PM,loadModel,exportModel,cellsOf:b=>cellsOf(b),fits:b=>fits(b),frame,setMode,COLORS};
+window.__cam=c=>{controls.target.copy(c);camera.position.copy(c).add(new THREE.Vector3(3,3.5,4));controls.update();dirty=true};window.brickyard={thumb:(a,b)=>thumb(a,b),pointsOf,worldPoints,get sp(){return sp},snapTap,dbgDrag:()=>drag&&{ok:drag.ok,nb:drag.nb,lift:!!drag.lift},geoOf:id=>geoC[id],connsOf,connect,quatOf,hitAt,meshOf:id=>meshes.get(id),screenOfV:v=>{v=v.clone().project(camera);const r=cv.getBoundingClientRect();return[r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]},bricks:()=>bricks,screenOf:id=>{const m=meshes.get(id),v=new THREE.Vector3(),bx=new THREE.Box3().setFromObject(m);bx.getCenter(v);v.y=byId(id).f?bx.max.y:m.position.y+PM[byId(id).p].h*U;v.project(camera);const r=cv.getBoundingClientRect();return[r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]},get snap(){return snap},setSnap(o){Object.assign(snap,o)},ldLoad,loadModelAsync,loadIndex,moveSel,setSel,get sel(){return sel},get HALF(){return HALF},PARTS,PM,loadModel,exportModel,cellsOf:b=>cellsOf(b),fits:b=>fits(b),frame,setMode,COLORS};
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
 }
 </script>
