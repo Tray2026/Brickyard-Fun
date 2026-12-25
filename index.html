@@ -164,10 +164,14 @@ textarea{height:90px;resize:vertical;font-size:13px;font-family:ui-monospace,mon
    <button data-mv="b" title="Toward">▼</button>
    <button data-mv="r" title="Right">▶</button>
    <button data-mv="dup" title="Duplicate">Copy</button>
+   <button data-mv="flipv" title="Turn upside down">Flip ↕</button>
+   <button data-mv="fliph" title="Turn end to end">Flip ↔</button>
+   <button data-mv="tip" title="Tip onto its side">Tip</button>
+   <button data-mv="group" id="groupb" title="Group the selected parts">Group</button>
    <button data-mv="pick" style="grid-column:span 2">Use this part</button>
    <button data-mv="del" class="dng" style="grid-column:span 2">Delete</button>
   </div>
-  <p class="note">Tap a colour to repaint the selection.</p>
+  <p class="note">Tap a colour to repaint the selection. Grouped parts are picked and moved together.</p>
  </div>
  <div id="stepbar" class="float" hidden>
   <button class="tb" id="sprev" title="Previous step">◀</button>
@@ -696,7 +700,7 @@ const mk=(p,c,x,y,z,r)=>({id:nid++,p,c,x,y,z,r});
 
 /* ---------- serialise ---------- */
 let missingRows=[];
-const exportModel=()=>JSON.stringify({app:'brickyard',v:1,name,base:[HALF*2,baseHex],bricks:bricks.map(b=>b.f?[b.p,b.c,b.x,b.y,b.z,b.r,b.t||0]:[b.p,b.c,b.x,b.y,b.z,b.r]).concat(missingRows)});
+const exportModel=()=>JSON.stringify({app:'brickyard',v:1,name,base:[HALF*2,baseHex],bricks:bricks.map(b=>{const a=[b.p,b.c,b.x,b.y,b.z,b.r];if(b.f||b.g)a.push(b.f?b.t||0:null);if(b.g)a.push(b.g);return a}).concat(missingRows)});
 function loadModel(data,keepUndo){
  let o=typeof data==='string'?JSON.parse(data):data;
  if(!o||!Array.isArray(o.bricks))throw new Error('No bricks found');
@@ -706,11 +710,11 @@ function loadModel(data,keepUndo){
  let skipped=0;missingRows=[];
  o.bricks.forEach(a=>{
   if(!Array.isArray(a)){skipped++;return}
-  const [p,c,x,y,z,r,t]=a,free=a.length>=7;
+  const [p,c,x,y,z,r,t,gr]=a,free=typeof t==='number';
   const okP=()=>free?[x,y,z].every(Number.isFinite)&&[r,t].every(Number.isInteger)&&t>=0&&t<6:[x*2,y,z*2,r].every(Number.isInteger);
-  if(typeof p==='string'&&p.startsWith('ld:')&&!PM[p]&&COLORS[c]&&okP()){missingRows.push(a.slice(0,free?7:6));return}
+  if(typeof p==='string'&&p.startsWith('ld:')&&!PM[p]&&COLORS[c]&&okP()){missingRows.push(a.slice(0,8));return}
   if(!PM[p]||!COLORS[c]||!okP()){skipped++;return}
-  const b=mk(p,c,x,y,z,((r%4)+4)%4);if(free){b.f=1;b.t=t}
+  const b=mk(p,c,x,y,z,((r%4)+4)%4);if(free){b.f=1;b.t=t}if(Number.isInteger(gr)&&gr>0)b.g=gr;
   if(fits(b))addB(b,bricks.length);else skipped++;
  });
  name=String(o.name||'Untitled').slice(0,60);
@@ -932,8 +936,8 @@ const downs=new Set();let tap=null,press=null,drag=null,holdT=null;
 const badMat=new THREE.MeshStandardMaterial({color:'#ff2a2a',transparent:true,opacity:.55,depthWrite:false});
 function brickAt(cx,cy){const h=hitAt(cx,cy);return h&&h.object!==base?h.object.userData.id:null}
 function startDrag(id,cx,cy){
- if(mode==='select'){if(!sel.has(id))setSel(multi?[...sel,id]:[id])}
- const ids=mode==='select'?[...sel]:[id];
+ if(mode==='select'){if(!sel.has(id))setSel(multi?withGroups([...sel,id]):groupOf(id))}
+ const ids=mode==='select'?[...sel]:groupOf(id);
  const g=bricks.map((b,i)=>({b,i})).filter(e=>ids.includes(e.b.id));if(!g.length)return;
  const anchor=g.find(e=>e.b.id===id)||g[0];
  drag={id,g,anchor:anchor.b,ign:new Set(ids),objs:[base,...[...meshes].filter(([k])=>!ids.includes(k)).map(([,m])=>m)],nb:g.map(e=>e.b),ok:true,moved:false,mats:g.map(e=>meshes.get(e.b.id).material)};
@@ -1005,8 +1009,8 @@ function onTap(cx,cy,pt,shift){
   else{toast(snap.overlap?'That spot is off the baseplate':'That spot is taken');if(pt==='touch'){showGhost(b);setTimeout(()=>showGhost(null),600)}}
  }else if(mode==='select'){
   if(!id){if(!multi&&!shift)setSel(null)}
-  else if(multi||shift){const s2=new Set(sel);s2.has(id)?s2.delete(id):s2.add(id);setSel([...s2])}
-  else setSel([id]);
+  else if(multi||shift){const s2=new Set(sel),gi=groupOf(id),on=s2.has(id);gi.forEach(k=>on?s2.delete(k):s2.add(k));setSel([...s2])}
+  else setSel(groupOf(id));
  }
  else if(mode==='paint'&&id){
   const b=byId(id);if(b.c===color)return;const i=bricks.indexOf(b);
@@ -1022,9 +1026,11 @@ function refreshSel(){
  selG.children.forEach(c=>c.geometry.dispose());selG.clear();
  sel.forEach(id=>{const h=new THREE.BoxHelper(meshes.get(id),0xffd23f);h.material.depthTest=false;h.renderOrder=3;selG.add(h)});
  const n=sel.size;$('#selp').hidden=mode!=='select'||stepMode;
+ const sg=selGroup();
  if(n===1){const b=byId([...sel][0]);$('#seln').textContent=`${PM[b.p].name} · ${COLORS[b.c][0]}`}
- else $('#seln').textContent=n?`${n} parts selected`:'Nothing selected';
- document.querySelectorAll('#selp .pad [data-mv]').forEach(b=>b.disabled=b.dataset.mv==='pick'?n!==1:!n);
+ else $('#seln').textContent=sg?`Group of ${n} parts`:n?`${n} parts selected`:'Nothing selected';
+ $('#groupb').textContent=sg?'Ungroup':'Group';
+ document.querySelectorAll('#selp .pad [data-mv]').forEach(b=>b.disabled=b.dataset.mv==='pick'?n!==1:b.dataset.mv==='group'?n<2:!n);
  dirty=true;
 }
 function camAxes(){
@@ -1038,6 +1044,23 @@ function groupBox(g){
  g.forEach(({b})=>{const p=PM[b.p],[W,D]=dims(p,b.r);if(b.f){const bx=new THREE.Box3().setFromObject(meshes.get(b.id));x0=Math.min(x0,bx.min.x);x1=Math.max(x1,bx.max.x);z0=Math.min(z0,bx.min.z);z1=Math.max(z1,bx.max.z);y0=Math.min(y0,Math.floor(bx.min.y/U));y1=Math.max(y1,Math.ceil(bx.max.y/U));return}x0=Math.min(x0,b.x);x1=Math.max(x1,b.x+W);z0=Math.min(z0,b.z);z1=Math.max(z1,b.z+D);y0=Math.min(y0,b.y);y1=Math.max(y1,b.y+p.h)});
  return{x0,x1,y0,y1,z0,z1};
 }
+const groupOf=id=>{const b=byId(id);return b&&b.g?bricks.filter(o=>o.g===b.g).map(o=>o.id):[id]};
+const withGroups=ids=>[...new Set(ids.flatMap(groupOf))];
+function selGroup(){const bs=[...sel].map(byId);return bs.length>1&&bs[0].g&&bs.every(b=>b.g===bs[0].g)&&bricks.filter(o=>o.g===bs[0].g).length===bs.length?bs[0].g:0}
+function orientOf(q){for(let r=0;r<4;r++)for(let t=0;t<6;t++)if(Math.abs(quatOf(r,t).dot(q))>.999)return[r,t];return null}
+// turn the selected parts as one piece by a world rotation, keeping their lowest point where it was
+function reorient(g,R){
+ const box=new THREE.Box3();g.forEach(({b})=>box.expandByObject(meshes.get(b.id)));
+ const C=box.getCenter(new THREE.Vector3()),y0=box.min.y,rd=v=>Math.round(v*400)/400;C.x=Math.round(C.x*2)/2;C.z=Math.round(C.z*2)/2;
+ let nb=[];
+ for(const {b} of g){const m=meshes.get(b.id),P=m.position.clone().sub(C).applyQuaternion(R).add(C),o=orientOf(R.clone().multiply(m.quaternion));if(!o)return null;
+  nb.push({...b,f:1,r:o[0],t:o[1],x:P.x,y:P.y/U,z:P.z})}
+ const lo=Math.min(...nb.map(minYOf)),dy=(y0-lo)/U;
+ return nb.map(n=>{n={...n,x:rd(n.x),y:rd(n.y+dy),z:rd(n.z)};
+  if(!n.t){const [W,D]=dims(PM[n.p],n.r),gx=n.x-W/2,gz=n.z-D/2,ok=v=>Math.abs(v-Math.round(v))<1e-3;
+   if(ok(gx*2)&&ok(gz*2)&&ok(n.y)){const q={...n,x:Math.round(gx*2)/2,z:Math.round(gz*2)/2,y:Math.round(n.y)};delete q.f;delete q.t;return q}}
+  return n});
+}
 function moveSel(a){
  if(a==='all'){setSel(bricks.map(b=>b.id));return}
  if(a==='multi'){multi=!multi;$('#multib').setAttribute('aria-pressed',multi);toast(multi?'Tap parts to add or remove them':'Tap a part to select just that one');return}
@@ -1045,12 +1068,22 @@ function moveSel(a){
  const g=bricks.map((b,i)=>({b,i})).filter(e=>sel.has(e.b.id));
  if(a==='del'){run({del:g,add:[]});return}
  if(a==='pick'){if(g.length!==1)return;const b=g[0].b,p=PM[b.p];partId=b.p;color=b.c;rot=b.r;cat=p.cat;query='';$('#q').value='';renderCats();renderColors();renderParts();updGhostGeo();setMode('build');return}
+ if(a==='group'){
+  const gid=selGroup();
+  if(gid){run({del:g,add:g.map(({b,i})=>{const n={...b};delete n.g;return{b:n,i}})});toast('Ungrouped');return}
+  if(g.length<2){toast('Pick two or more parts to group');return}
+  const ng=Math.max(0,...bricks.map(b=>b.g||0))+1;run({del:g,add:g.map(({b,i})=>({b:{...b,g:ng},i}))});toast(`Grouped ${g.length} parts`);return}
+ if(a==='flipv'||a==='fliph'||a==='tip'){
+  const {f,r}=camAxes(),ax=a==='fliph'?new THREE.Vector3(0,1,0):a==='flipv'?new THREE.Vector3(r[0],0,r[1]):new THREE.Vector3(f[0],0,f[1]);
+  const nb=reorient(g,new THREE.Quaternion().setFromAxisAngle(ax,a==='tip'?-Math.PI/2:Math.PI));
+  if(!nb||!nb.every(n=>fits(n,sel))){toast('Blocked');return}
+  run({del:g,add:g.map(({i},k)=>({b:nb[k],i}))});toast({flipv:'Flipped upside down',fliph:'Flipped end to end',tip:'Tipped onto its side'}[a]);return}
  if(a==='color'){const ch=g.filter(e=>e.b.c!==color);if(ch.length)run({del:ch,add:ch.map(({b,i})=>({b:{...b,c:color},i}))});return}
  const bx=groupBox(g);
  if(a==='dup'){
   const opts=[[0,bx.y1-bx.y0,0],[bx.x1-bx.x0,0,0],[bx.x0-bx.x1,0,0],[0,0,bx.z1-bx.z0],[0,0,bx.z0-bx.z1]];
   for(const [dx,dy,dz] of opts){
-   const nb=g.map(({b})=>({...b,id:nid++,x:b.x+dx,y:b.y+dy,z:b.z+dz}));
+   let ng=Math.max(0,...bricks.map(b=>b.g||0));const gm={};const nb=g.map(({b})=>{const n={...b,id:nid++,x:b.x+dx,y:b.y+dy,z:b.z+dz};if(b.g)n.g=gm[b.g]||(gm[b.g]=++ng);return n});
    if(nb.every(n=>fits(n))){run({del:[],add:nb.map((b,k)=>({b,i:bricks.length+k}))});setSel(nb.map(b=>b.id));return}
   }
   toast('No room to copy');return;
