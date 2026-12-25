@@ -451,6 +451,8 @@ const geoC={},xgeoC={};
 function built(id){if(!(id in geoC)){const r=PM[id].build(PM[id]);geoC[id]=merge(r.m);xgeoC[id]=merge(r.x)}}
 const geo=id=>(built(id),geoC[id]);
 const xgeo=id=>(built(id),xgeoC[id]);
+// extra fixed-colour pieces of a part: [[geometry, colour index], ...]
+const xparts=id=>{const x=xgeo(id);return x?[[x,PM[id].xc]]:(PM[id].xl||[])};
 function localCells(p){
  if(p._c)return p._c;const a=[];
  for(let i=0;i<p.w;i++)for(let j=0;j<p.d;j++){const x=-p.w/2+.5+i,z=-p.d/2+.5+j;for(let k=0;k<p.h;k++)if(!p.occ||p.occ(p,x,z,k))a.push([x,z,k])}
@@ -692,8 +694,8 @@ function connect(h,pid,r0,t0){
 function addB(b,i){
  bricks.splice(i,0,b);cellsOf(b).forEach(k=>{let v=occ.get(k);if(!v)occ.set(k,v=new Set());v.add(b.id)});
  const m=new THREE.Mesh(geo(b.p),mat(b.c));m.castShadow=m.receiveShadow=!COLORS[b.c][2];
- m.userData.id=b.id;const xg=xgeo(b.p);
- if(xg){const c=new THREE.Mesh(xg,mat(PM[b.p].xc));c.userData.id=b.id;c.castShadow=!COLORS[PM[b.p].xc][2];m.add(c)}place(m,b);scene.add(m);meshes.set(b.id,m);
+ m.userData.id=b.id;
+ xparts(b.p).forEach(([xg,xc])=>{const c=new THREE.Mesh(xg,mat(xc));c.userData.id=b.id;c.castShadow=!COLORS[xc][2];m.add(c)});place(m,b);scene.add(m);meshes.set(b.id,m);
 }
 function delB(id){
  const i=bricks.findIndex(b=>b.id===id);if(i<0)return;
@@ -781,7 +783,7 @@ function thumb(pid,ci){
   const l=new THREE.DirectionalLight(0xffffff,.9);l.position.set(3,6,4);ts.add(l);
   tc=new THREE.PerspectiveCamera(28,1,.1,100);
  }
- const p=PM[pid],H=p.h*U,m=new THREE.Mesh(geo(pid),mat(ci));if(xgeo(pid))m.add(new THREE.Mesh(xgeo(pid),mat(p.xc)));ts.add(m);
+ const p=PM[pid],H=p.h*U,m=new THREE.Mesh(geo(pid),mat(ci));xparts(pid).forEach(([xg,xc])=>m.add(new THREE.Mesh(xg,mat(xc))));ts.add(m);
  const r=.5*Math.hypot(p.w,p.d,H)+.15,dist=r/Math.sin(14*Math.PI/180);
  const dir=new THREE.Vector3(1,.95,1.35).normalize();
  tc.position.copy(dir.multiplyScalar(dist)).add(new THREE.Vector3(0,H/2,0));tc.lookAt(0,H/2,0);
@@ -797,15 +799,25 @@ function loadIndex(){
  if(ldIndex)return Promise.resolve(ldIndex);
  return ldIndexP||(ldIndexP=fetch('ldraw-index.json').then(r=>{if(!r.ok)throw new Error('index');return r.json()}).then(o=>(ldExtra=new Set(o.extra||[]),ldIndex=o.parts.map(([n,d,c,k=''])=>({n,d,c,id:'ld:'+n,lc:(n+' '+d+' '+c+' '+k).toLowerCase().replace(/ x /g,'×')})))).catch(e=>{ldIndexP=null;throw e}));
 }
+// nearest Brickyard colour to a hex colour
+function nearCol(hex){const c=new THREE.Color(hex);let best=0,bd=1e9;COLORS.forEach(([,h,a],i)=>{if(a)return;const d=new THREE.Color(h);const e=(c.r-d.r)**2+(c.g-d.g)**2+(c.b-d.b)**2;if(e<bd){bd=e;best=i}});return best}
 function ldRegister(id,n,desc,group){
- group.updateMatrixWorld(true);const gs=[];
- group.traverse(o=>{if(o.isMesh){let g=o.geometry.clone();g.applyMatrix4(o.matrixWorld);g=ni(g);if(!g.attributes.normal)g.computeVertexNormals();gs.push(g)}});
+ group.updateMatrixWorld(true);const gs=[],xs={};
+ // parts drawn in the chosen colour go in gs; pieces with a fixed (direct) colour, like a printed eye, go in xs by colour
+ group.traverse(o=>{if(!o.isMesh)return;let g=o.geometry.clone();g.applyMatrix4(o.matrixWorld);g=ni(g);if(!g.attributes.normal)g.computeVertexNormals();
+  const ms=Array.isArray(o.material)?o.material:[o.material],grs=g.groups.length?g.groups:[{start:0,count:g.attributes.position.count,materialIndex:0}];
+  if(!ms.some(m=>m&&/^Direct_Color_/.test(m.name))){gs.push(g);return}
+  grs.forEach(gr=>{const m=ms[gr.materialIndex],sub=new THREE.BufferGeometry();
+   ['position','normal'].forEach(k=>{const a=g.attributes[k];sub.setAttribute(k,new THREE.BufferAttribute(a.array.slice(gr.start*3,(gr.start+gr.count)*3),3))});
+   if(m&&/^Direct_Color_/.test(m.name)){const ci=nearCol('#'+m.name.slice(13));(xs[ci]=xs[ci]||[]).push(sub)}else gs.push(sub)})});
  if(!gs.length)throw new Error('empty part');
+ const xl=Object.entries(xs).map(([ci,a])=>[merge(a),+ci]);
  const g=merge(gs);g.rotateX(Math.PI);g.scale(1/20,1/20,1/20);g.computeBoundingBox();
  const b=g.boundingBox,sx=b.max.x-b.min.x,sy=b.max.y-b.min.y,sz=b.max.z-b.min.z,h2=v=>Math.round(v*2)/2;
- const ox=-h2((b.max.x+b.min.x)/2),oy=-b.min.y,oz=-h2((b.max.z+b.min.z)/2);g.translate(ox,oy,oz);g.computeBoundingBox();g.computeBoundingSphere();
+ const ox=-h2((b.max.x+b.min.x)/2),oy=-b.min.y,oz=-h2((b.max.z+b.min.z)/2);g.translate(ox,oy,oz);
+ xl.forEach(([x])=>{x.rotateX(Math.PI);x.scale(1/20,1/20,1/20);x.translate(ox,oy,oz);x.computeBoundingSphere()});g.computeBoundingBox();g.computeBoundingSphere();
  const p={id,cat:'Library',name:desc,ld:n,o:[ox,oy,oz],w:Math.max(1,Math.round(sx)),d:Math.max(1,Math.round(sz)),h:Math.max(1,Math.round((sy-.1)/U)),build:()=>({m:[]})};
- PM[id]=p;geoC[id]=g;xgeoC[id]=null;return p;
+ if(xl.length)p.xl=xl;PM[id]=p;geoC[id]=g;xgeoC[id]=null;return p;
 }
 function ldLoad(id){
  if(PM[id])return Promise.resolve(PM[id]);
