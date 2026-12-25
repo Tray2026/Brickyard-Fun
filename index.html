@@ -79,6 +79,7 @@ main{grid-area:view;position:relative;overflow:hidden;background:var(--sky)}
 .pad button{height:48px;border-radius:10px;background:var(--soft);display:grid;place-items:center;font-size:13px;font-weight:500}
 .pad button:active{background:var(--line)}
 .pad .dng{color:var(--acc)}
+.pad button[aria-pressed=true]{background:var(--acc);color:#fff}
 #stepbar{left:50%;transform:translateX(-50%);bottom:calc(14px + env(safe-area-inset-bottom));display:flex;align-items:center;gap:8px;padding:8px 12px;width:min(620px,calc(100% - 24px))}
 #stepbar input{flex:1;accent-color:var(--acc);height:44px}
 #stepbar .lbl{min-width:112px;font-size:14px;text-align:center}
@@ -168,8 +169,9 @@ textarea{height:90px;resize:vertical;font-size:13px;font-family:ui-monospace,mon
    <button data-mv="fliph" title="Turn end to end">Flip ↔</button>
    <button data-mv="tip" title="Tip onto its side">Tip</button>
    <button data-mv="group" id="groupb" title="Group the selected parts">Group</button>
-   <button data-mv="pick" style="grid-column:span 2">Use this part</button>
-   <button data-mv="del" class="dng" style="grid-column:span 2">Delete</button>
+   <button data-mv="snapto" id="snaptob" style="grid-column:span 2" aria-pressed="false" title="Pick a point on this part, then a point to snap it to">Snap to point</button>
+   <button data-mv="pick" title="Build with this part">Use part</button>
+   <button data-mv="del" class="dng">Delete</button>
   </div>
   <p class="note">Tap a colour to repaint the selection. Grouped parts are picked and moved together.</p>
  </div>
@@ -699,6 +701,7 @@ function apply(op){
 const inv=op=>({del:op.add,add:op.del});
 function run(op){apply(op);undo.push(op);if(undo.length>300)undo.shift();redo=[];changed()}
 function changed(){
+ if(sp)snapPointsEnd();
  refreshSel();
  $('#cnt').textContent=bricks.length;$('#mn').textContent=name;
  $('#undo').disabled=!undo.length;$('#redo').disabled=!redo.length;
@@ -891,6 +894,7 @@ $('#parts').onclick=async e=>{
 $('#colors').onclick=e=>{const b=e.target.closest('button');if(!b)return;color=+b.dataset.ci;renderColors();renderParts();updGhostGeo();if(mode==='select'&&sel.size)return moveSel('color');if(mode==='select'||mode==='erase')setMode('build')};
 
 function setMode(m){
+ if(sp&&m!==mode)snapPointsEnd();
  mode=m;document.querySelectorAll('#modes button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.m===m));
  ghost.visible=false;if(m!=='select')setSel(null);refreshSel();dirty=true;
  $('#hint').textContent={build:`Tap to place · drag to orbit · two fingers to pan and pinch to zoom${snap.hold?' · press and hold a part to drag it':''}`,select:'Tap a part to select it, or drag it to move it. Add more picks several.',paint:'Tap parts to paint them the current colour',erase:'Tap parts to remove them'}[m];
@@ -983,7 +987,7 @@ cv.addEventListener('pointerdown',e=>{
  if(drag&&downs.size>1){endDrag(false);return}
  tap=downs.size===1?{x:e.clientX,y:e.clientY,t:performance.now(),id:e.pointerId}:null;
  clearTimeout(holdT);press=null;
- if(downs.size!==1||stepMode)return;
+ if(downs.size!==1||stepMode||sp)return;
  const id=(mode==='select'||(mode==='build'&&snap.hold))?brickAt(e.clientX,e.clientY):null;
  if(!id)return;
  press={id,x:e.clientX,y:e.clientY,pid:e.pointerId};
@@ -1010,6 +1014,7 @@ document.addEventListener('gesturestart',e=>e.preventDefault());
 
 function onTap(cx,cy,pt,shift){
  if(stepMode)return;
+ if(sp){snapTap(cx,cy);return}
  const h=hitAt(cx,cy);
  const id=h&&h.object!==base?h.object.userData.id:null;
  if(mode==='build'){
@@ -1070,6 +1075,83 @@ function reorient(g,R){
    if(ok(gx*2)&&ok(gz*2)&&ok(n.y)){const q={...n,x:Math.round(gx*2)/2,z:Math.round(gz*2)/2,y:Math.round(n.y)};delete q.f;delete q.t;delete q.s;return q}}
   return n});
 }
+/* ---------- snap to point ---------- */
+// connection points of a part in its own coordinates: p, n (outward direction or null), ax (Technic axis), kind
+function pointsOf(b){
+ const p=PM[b.p],out=[],cs=connsOf(p);
+ cs.forEach(c=>{const e=AX[c.a],P=new THREE.Vector3(...c.p),k=c.male?'male':'hole';
+  out.push({p:P.clone().addScaledVector(e,c.len/2),n:e.clone(),ax:e,kind:k},{p:P.clone().addScaledVector(e,-c.len/2),n:e.clone().negate(),ax:e,kind:k},{p:P.clone(),n:null,ax:e,kind:k});});
+ if(cs.some(c=>c.male))return out;
+ const studs=p.ld?/brick|plate|slope/i.test(p.name):p.cat!=='Tiles',col={};
+ localCells(p).forEach(([x,z,k])=>{const key=x+','+z;col[key]=Math.max(col[key]??-1,k);if(k===0)out.push({p:new THREE.Vector3(x,0,z),n:new THREE.Vector3(0,-1,0),kind:'under'})});
+ if(studs)for(const key in col){const [x,z]=key.split(',').map(Number);out.push({p:new THREE.Vector3(x,(col[key]+1)*U,z),n:new THREE.Vector3(0,1,0),kind:'stud'})}
+ return out;
+}
+function worldPoints(id){
+ const b=byId(id),m=meshes.get(id);m.updateMatrixWorld();const q=m.getWorldQuaternion(new THREE.Quaternion());
+ return pointsOf(b).map(o=>{const P=m.localToWorld(o.p.clone()),n=o.n&&o.n.clone().applyQuaternion(q);return{id,kind:o.kind,P,n,ax:o.ax&&o.ax.clone().applyQuaternion(q),D:o.kind==='stud'?P.clone().addScaledVector(n,.19):P}});
+}
+const dotTex=(()=>{const c=document.createElement('canvas');c.width=c.height=64;const x=c.getContext('2d');x.fillStyle='#fff';x.beginPath();x.arc(32,32,26,0,7);x.fill();x.lineWidth=8;x.strokeStyle='#1b1f2a';x.stroke();return new THREE.CanvasTexture(c)})();
+const dots=new THREE.Points(new THREE.BufferGeometry(),new THREE.PointsMaterial({size:22,sizeAttenuation:false,map:dotTex,alphaTest:.5,vertexColors:true,depthTest:false}));
+dots.renderOrder=5;dots.visible=false;dots.raycast=()=>{};scene.add(dots);
+let sp=null; // {stage, ids, pts, from}
+function showDots(pts){
+ const pos=[],col=[],c=new THREE.Color();
+ pts.forEach(o=>{pos.push(o.D.x,o.D.y,o.D.z);c.set(o.kind==='stud'||o.kind==='under'?'#e9eef5':o.kind==='male'?'#ffcc33':'#ff7a1a');col.push(c.r,c.g,c.b)});
+ dots.geometry.dispose();dots.geometry=new THREE.BufferGeometry();
+ dots.geometry.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));dots.geometry.setAttribute('color',new THREE.Float32BufferAttribute(col,3));
+ dots.visible=!!pts.length;dirty=true;
+}
+function snapPointsEnd(msg){sp=null;showDots([]);$('#snaptob').setAttribute('aria-pressed','false');if(msg)toast(msg);setMode(mode)}
+function snapPointsStart(){
+ if(sp)return snapPointsEnd('Snap cancelled');
+ const ids=[...sel];if(!ids.length)return;
+ const pts=ids.flatMap(worldPoints);if(!pts.length){toast('This part has no snap points');return}
+ sp={stage:1,ids,pts,from:null};showDots(pts);$('#snaptob').setAttribute('aria-pressed','true');
+ $('#hint').textContent='Snap to point: tap a dot on the selected part. Press Snap to point again to cancel.';
+}
+function nearestDot(cx,cy,occl){
+ const r=cv.getBoundingClientRect();let best=null,bd=34;
+ for(const o of sp.pts){const v=o.D.clone().project(camera);if(v.z>1)continue;
+  const x=r.left+(v.x+1)/2*r.width,y=r.top+(1-v.y)/2*r.height,d=Math.hypot(x-cx,y-cy);
+  if(d<bd){if(occl){ray.set(camera.position,o.D.clone().sub(camera.position).normalize());const h=ray.intersectObjects([...meshes.values()],true)[0];if(h&&h.distance<camera.position.distanceTo(o.D)-.15)continue}bd=d;best=o}}
+ return best;
+}
+function snapTap(cx,cy){
+ const o=nearestDot(cx,cy,sp.stage===2);
+ if(!o){toast(sp.stage===1?'Tap one of the dots on the selected part':'Tap one of the dots on another part');return}
+ if(sp.stage===1){
+  sp.from=o;sp.stage=2;const ign=new Set(sp.ids);
+  sp.pts=bricks.filter(b=>!ign.has(b.id)).flatMap(b=>worldPoints(b.id));
+  if(!sp.pts.length)return snapPointsEnd('No other parts to snap to');
+  showDots([o,...sp.pts]);$('#hint').textContent='Now tap the dot to snap it to. Press Snap to point again to cancel.';return;
+ }
+ const from=sp.from,ids=sp.ids;snapPointsEnd();const res=snapMove(from,o,ids);
+ if(res)toast(res);
+}
+// move the selection so point a meets point t
+function snapMove(a,t,ids){
+ const tech=a.ax&&t.ax&&(a.kind==='male')!==(t.kind==='male'),pair=(a.kind==='stud'&&t.kind==='under')||(a.kind==='under'&&t.kind==='stud');
+ let R=new THREE.Quaternion();
+ if(tech){
+  if(a.n&&t.n)R.setFromUnitVectors(a.n,t.n);
+  else{const d=a.n||a.ax,e=t.n||t.ax,r1=new THREE.Quaternion().setFromUnitVectors(d,e),r2=new THREE.Quaternion().setFromUnitVectors(d,e.clone().negate());R=Math.abs(r1.w)>=Math.abs(r2.w)?r1:r2}
+ }else if(pair)R.setFromUnitVectors(a.n,t.n.clone().negate());
+ const g=bricks.map((b,i)=>({b,i})).filter(e=>ids.includes(e.b.id)),rd=v=>Math.round(v*400)/400;
+ const nb=[];
+ for(const {b} of g){const m=meshes.get(b.id),P=m.position.clone().sub(a.P).applyQuaternion(R).add(t.P),o=orientOf(R.clone().multiply(m.quaternion));
+  if(!o)return 'Those points can’t line up';
+  let n={...b,f:1,r:o[0],t:o[1],x:rd(P.x),y:rd(P.y/U),z:rd(P.z)};
+  const joined=tech&&b.id===a.id;
+  if(joined||(b.f&&!b.s))delete n.s;else n.s=1;
+  if(!joined&&!n.t){const [W,D]=dims(PM[n.p],n.r),gx=n.x-W/2,gz=n.z-D/2,ok=v=>Math.abs(v-Math.round(v))<1e-3;
+   if(ok(gx*2)&&ok(gz*2)&&ok(n.y)){n={...n,x:Math.round(gx*2)/2,z:Math.round(gz*2)/2,y:Math.round(n.y)};delete n.f;delete n.t;delete n.s}}
+  nb.push(n)}
+ if(Math.min(...nb.map(minYOf))<-.05)return 'That would put it under the baseplate';
+ if(!nb.every(n=>fits(n,new Set(ids))))return 'Blocked: something is in the way';
+ run({del:g,add:g.map(({i},k)=>({b:nb[k],i}))});
+ return tech?'Connected':'Snapped';
+}
 function moveSel(a){
  if(a==='all'){setSel(bricks.map(b=>b.id));return}
  if(a==='multi'){multi=!multi;$('#multib').setAttribute('aria-pressed',multi);toast(multi?'Tap parts to add or remove them':'Tap a part to select just that one');return}
@@ -1077,6 +1159,7 @@ function moveSel(a){
  const g=bricks.map((b,i)=>({b,i})).filter(e=>sel.has(e.b.id));
  if(a==='del'){run({del:g,add:[]});return}
  if(a==='pick'){if(g.length!==1)return;const b=g[0].b,p=PM[b.p];partId=b.p;color=b.c;rot=b.r;cat=p.cat;query='';$('#q').value='';renderCats();renderColors();renderParts();updGhostGeo();setMode('build');return}
+ if(a==='snapto'){snapPointsStart();return}
  if(a==='group'){
   const gid=selGroup();
   if(gid){run({del:g,add:g.map(({b,i})=>{const n={...b};delete n.g;return{b:n,i}})});toast('Ungrouped');return}
@@ -1252,6 +1335,7 @@ addEventListener('keydown',e=>{
  const k=e.key.toLowerCase(),mod=e.metaKey||e.ctrlKey;
  if(mod&&k==='z'){e.preventDefault();e.shiftKey?doRedo():doUndo();return}
  if(mod&&k==='y'){e.preventDefault();doRedo();return}
+ if(k==='escape'&&sp){snapPointsEnd('Snap cancelled');return}
  if(k==='r')rotate();
  else if(k==='1')setMode('build');else if(k==='2')setMode('select');else if(k==='3')setMode('paint');else if(k==='4')setMode('erase');
  else if(mode==='select'&&mod&&k==='a'){e.preventDefault();moveSel('all')}
@@ -1266,7 +1350,7 @@ let boot=null;try{const s=LS.get('brickyard.cur');boot=s?JSON.parse(s):sample();
 if(boot&&boot.bricks.some(a=>String(a[0]).startsWith('ld:')))loadModelAsync(boot).then(()=>{undo=[];redo=[];changed();frame(false)});
 undo=[];redo=[];changed();
 frame(false);
-window.brickyard={dbgDrag:()=>drag&&{ok:drag.ok,nb:drag.nb,lift:!!drag.lift},geoOf:id=>geoC[id],connsOf,connect,quatOf,hitAt,meshOf:id=>meshes.get(id),screenOfV:v=>{v=v.clone().project(camera);const r=cv.getBoundingClientRect();return[r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]},bricks:()=>bricks,screenOf:id=>{const m=meshes.get(id),v=new THREE.Vector3(),bx=new THREE.Box3().setFromObject(m);bx.getCenter(v);v.y=byId(id).f?bx.max.y:m.position.y+PM[byId(id).p].h*U;v.project(camera);const r=cv.getBoundingClientRect();return[r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]},get snap(){return snap},setSnap(o){Object.assign(snap,o)},ldLoad,loadModelAsync,loadIndex,moveSel,setSel,get sel(){return sel},get HALF(){return HALF},PARTS,PM,loadModel,exportModel,cellsOf:b=>cellsOf(b),fits:b=>fits(b),frame,setMode,COLORS};
+window.__cam=c=>{controls.target.copy(c);camera.position.copy(c).add(new THREE.Vector3(3,3.5,4));controls.update();dirty=true};window.brickyard={pointsOf,worldPoints,get sp(){return sp},snapTap,dbgDrag:()=>drag&&{ok:drag.ok,nb:drag.nb,lift:!!drag.lift},geoOf:id=>geoC[id],connsOf,connect,quatOf,hitAt,meshOf:id=>meshes.get(id),screenOfV:v=>{v=v.clone().project(camera);const r=cv.getBoundingClientRect();return[r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]},bricks:()=>bricks,screenOf:id=>{const m=meshes.get(id),v=new THREE.Vector3(),bx=new THREE.Box3().setFromObject(m);bx.getCenter(v);v.y=byId(id).f?bx.max.y:m.position.y+PM[byId(id).p].h*U;v.project(camera);const r=cv.getBoundingClientRect();return[r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]},get snap(){return snap},setSnap(o){Object.assign(snap,o)},ldLoad,loadModelAsync,loadIndex,moveSel,setSel,get sel(){return sel},get HALF(){return HALF},PARTS,PM,loadModel,exportModel,cellsOf:b=>cellsOf(b),fits:b=>fits(b),frame,setMode,COLORS};
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
 }
 </script>
