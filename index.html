@@ -545,6 +545,43 @@ function place(m,b){
  m.position.set(b.x+W/2,b.y*U,b.z+D/2);m.rotation.set(0,b.r*Math.PI/2,0);
 }
 /* ---------- Technic connections ---------- */
+function minYOf(b){
+ const g=geo(b.p);if(!g.boundingBox)g.computeBoundingBox();
+ const m=new THREE.Object3D();place(m,b);m.updateMatrixWorld();
+ return new THREE.Box3().copy(g.boundingBox).applyMatrix4(m.matrixWorld).min.y;
+}
+// When a connected part would sink into the baseplate, raise the part it joins (and parts connected to that) instead.
+// world connector lines of a placed part
+function wconns(o){
+ const cs=connsOf(PM[o.p]);if(!cs.length)return cs;const m=meshes.get(o.id);m.updateMatrixWorld();const q=m.getWorldQuaternion(new THREE.Quaternion());
+ return cs.map(c=>({P:m.localToWorld(new THREE.Vector3(...c.p)),d:AX[c.a].clone().applyQuaternion(q),len:c.len,male:c.male}));
+}
+function joined(a,b){
+ for(const x of wconns(a))for(const y of wconns(b)){
+  if(x.male===y.male||Math.abs(x.d.dot(y.d))<.99)continue;
+  const w=y.P.clone().sub(x.P),s=w.dot(x.d);if(w.clone().addScaledVector(x.d,-s).length()>.06)continue;
+  if(Math.abs(s)<(x.len+y.len)/2-.05)return true;
+ }
+ return false;
+}
+// every part joined to H through Technic connections
+function cluster(H,skip){
+ const out=[H],seen=new Set([H.id,...skip]);
+ for(let k=0;k<out.length&&out.length<200;k++){
+  const bx=new THREE.Box3().setFromObject(meshes.get(out[k].id)).expandByScalar(.1);
+  for(const o of bricks)if(!seen.has(o.id)&&new THREE.Box3().setFromObject(meshes.get(o.id)).intersectsBox(bx)&&joined(out[k],o)){seen.add(o.id);out.push(o)}
+ }
+ return out;
+}
+function liftPlan(b,skip){
+ if(!b.f||!b.host||(skip&&skip.has(b.host)))return null;
+ const dy=-minYOf(b);if(dy<.01)return null;
+ const H=byId(b.host);if(!H)return null;
+ const grp=cluster(H,new Set([b.id,...(skip||[])]));
+ const rd=v=>Math.round(v*400)/400,up=dy/U;
+ const moves=grp.map(o=>{let n={...o};if(!o.f){const [W,D]=dims(PM[o.p],o.r);n={...o,x:o.x+W/2,z:o.z+D/2,f:1,t:0}}n.y=rd(n.y+up);return{o,i:bricks.indexOf(o),n}});
+ return{b:{...b,y:rd(b.y+up)},moves};
+}
 const MALE_RE=/^Technic (Axle|Pin)\b/i,NOTMALE_RE=/connector|joiner|hose|hub|toggle|hole|towball socket|steering/i;
 const TECH_RE=/technic|axle|pin|bush|beam|liftarm|connector|hole|gear|wheel|hub|steering|rotor|turntable|joint|panel|link|frame/i;
 function connsOf(p){
@@ -587,13 +624,13 @@ function findHoles(g,o){
    if(list.length<8)continue;
    let run=null;const runs=[];
    for(let s=mn[a]+.05;s<=mx[a]-.05+1e-9;s+=.1){
-    const org=[0,0,0];org[a]=s;org[u]=cu;org[v]=cv;let ok=true,facing=0;
-    for(const [ax,sg] of [[u,1],[u,-1],[v,1],[v,-1]]){const dir=[0,0,0];dir[ax]=sg;const h=cast(org,dir,list,.46);if(!h||h[0]<.1){ok=false;break}if(h[1])facing++}
+    const org=[0,0,0];org[a]=s;org[u]=cu;org[v]=cv;let ok=true,facing=0,miss=0;
+    for(const [ax,sg] of [[u,1],[u,-1],[v,1],[v,-1]]){const dir=[0,0,0];dir[ax]=sg;const h=cast(org,dir,list,.46);if(!h){if(++miss>1){ok=false;break}continue}if(h[0]<.1){ok=false;break}if(h[1])facing++}
     if(ok&&facing<3)ok=false;
-    if(ok){if(run)run[1]=s;else run=[s,s]}else if(run){runs.push(run);run=null}
+    if(ok){if(run){run[1]=s;run[2]+=miss?0:1;run[3]++}else run=[s,s,miss?0:1,1]}else if(run){runs.push(run);run=null}
    }
    if(run)runs.push(run);
-   const merged=[];runs.forEach(r=>{const l=merged[merged.length-1];if(l&&r[0]-l[1]<=.5)l[1]=r[1];else merged.push([...r])});
+   const merged=[];runs.filter(r=>r[2]>=Math.max(1,r[3]*.3)).forEach(r=>{const l=merged[merged.length-1];if(l&&r[0]-l[1]<=.5)l[1]=r[1];else merged.push([...r])});
    merged.forEach(([s0,s1])=>{const len=s1-s0+.1;if(len<.25)return;
     if(a===1&&s0<mn[1]+.15){const org=[0,0,0];org[1]=s1;org[u]=cu;org[v]=cv;if(cast(org,[0,1,0],list,.4))return}
     const p=[0,0,0];p[a]=(s0+s1)/2;p[u]=cu;p[v]=cv;out.push({p,a,len:Math.max(len,.4),male:false})});
@@ -904,25 +941,27 @@ function startDrag(id,cx,cy){
  toast(g.length>1?`Moving ${g.length} parts`:'Moving '+PM[anchor.b.p].name);
 }
 function dragTo(cx,cy){
+ if(drag.lift){drag.lift.moves.forEach(m=>place(meshes.get(m.o.id),m.o));drag.lift=null}
  const r=cv.getBoundingClientRect();ndc.set((cx-r.left)/r.width*2-1,-(cy-r.top)/r.height*2+1);
  ray.setFromCamera(ndc,camera);const h=ray.intersectObjects(drag.objs,true)[0];if(!h)return;
  const a=drag.anchor,t=target(h,a.p,a.r,drag.ign,drag.g.length===1?a.t:undefined);
  let nb;
- if(drag.g.length===1){const n={...a,x:t.x,y:t.y,z:t.z,r:t.r};if(t.f){n.f=1;n.t=t.t}else{delete n.f;delete n.t}nb=[n]}
+ if(drag.g.length===1){let n={...a,x:t.x,y:t.y,z:t.z,r:t.r};if(t.f){n.f=1;n.t=t.t;const L=liftPlan({...n,host:t.host},drag.ign);if(L){drag.lift=L;n={...L.b};delete n.host;L.moves.forEach(m=>place(meshes.get(m.o.id),m.n))}}else{delete n.f;delete n.t}nb=[n]}
  else{if(t.f)return;const fa=a.f?dims(PM[a.p],a.r):null;
   let dx=t.x-(fa?a.x-fa[0]/2:a.x),dy=t.y-a.y,dz=t.z-(fa?a.z-fa[1]/2:a.z);
   if(fa){dx=snapV(dx);dz=snapV(dz);dy=Math.round(dy)}
   nb=drag.g.map(({b})=>({...b,x:b.x+dx,y:b.y+dy,z:b.z+dz}));}
  let ok=nb.every(n=>fits(n,drag.ign));
  if(!ok&&snap.stack)for(let k=1;k<60&&!ok;k++){const t2=nb.map(n=>({...n,y:n.y+k}));if(t2.every(n=>fits(n,drag.ign))){nb=t2;ok=true}}
- drag.nb=nb;drag.ok=ok;drag.moved=nb.some((n,i)=>{const o=drag.g[i].b;return n.x!==o.x||n.y!==o.y||n.z!==o.z||n.r!==o.r||n.t!==o.t||n.f!==o.f});
+ drag.nb=nb;drag.ok=ok;drag.moved=!!drag.lift||nb.some((n,i)=>{const o=drag.g[i].b;return n.x!==o.x||n.y!==o.y||n.z!==o.z||n.r!==o.r||n.t!==o.t||n.f!==o.f});
  nb.forEach((n,i)=>{const m=meshes.get(n.id);place(m,n);m.material=ok?drag.mats[i]:badMat});
  selG.children.forEach(c=>c.update());dirty=true;
 }
 function endDrag(commit){
  const d=drag;drag=null;controls.enabled=true;
  d.g.forEach(({b},i)=>{const m=meshes.get(b.id);m.material=d.mats[i];place(m,b)});
- if(commit&&d.ok&&d.moved)run({del:d.g,add:d.g.map(({i},k)=>({b:d.nb[k],i}))});
+ const L=d.lift;if(L)L.moves.forEach(m=>place(meshes.get(m.o.id),m.o));
+ if(commit&&d.ok&&d.moved){run({del:[...d.g,...(L?L.moves.map(m=>({b:m.o,i:m.i})):[])],add:[...d.g.map(({i},k)=>({b:d.nb[k],i})),...(L?L.moves.map(m=>({b:m.n,i:m.i})):[])]});if(L)toast('Connected and lifted')}
  else{if(commit&&!d.ok)toast('Can’t put it there');refreshSel()}
  dirty=true;
 }
@@ -961,8 +1000,8 @@ function onTap(cx,cy,pt,shift){
  const h=hitAt(cx,cy);
  const id=h&&h.object!==base?h.object.userData.id:null;
  if(mode==='build'){
-  if(!h)return;const b={...target(h),id:nid++},hst=b.host;delete b.host;
-  if(fits(b)){run({del:[],add:[{b,i:bricks.length}]});if(hst)toast('Connected');if(pt==='touch')showGhost(null);else hover(cx,cy)}
+  if(!h)return;let b={...target(h),id:nid++};const L=liftPlan(b),hst=b.host;if(L)b=L.b;delete b.host;
+  if(fits(b)){run({del:L?L.moves.map(m=>({b:m.o,i:m.i})):[],add:[...(L?L.moves.map(m=>({b:m.n,i:m.i})):[]),{b,i:bricks.length}]});if(hst)toast(L?'Connected and lifted':'Connected');if(pt==='touch')showGhost(null);else hover(cx,cy)}
   else{toast(snap.overlap?'That spot is off the baseplate':'That spot is taken');if(pt==='touch'){showGhost(b);setTimeout(()=>showGhost(null),600)}}
  }else if(mode==='select'){
   if(!id){if(!multi&&!shift)setSel(null)}
@@ -1185,7 +1224,7 @@ let boot=null;try{const s=LS.get('brickyard.cur');boot=s?JSON.parse(s):sample();
 if(boot&&boot.bricks.some(a=>String(a[0]).startsWith('ld:')))loadModelAsync(boot).then(()=>{undo=[];redo=[];changed();frame(false)});
 undo=[];redo=[];changed();
 frame(false);
-window.brickyard={connsOf,connect,quatOf,hitAt,meshOf:id=>meshes.get(id),screenOfV:v=>{v=v.clone().project(camera);const r=cv.getBoundingClientRect();return[r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]},bricks:()=>bricks,screenOf:id=>{const m=meshes.get(id),v=new THREE.Vector3();new THREE.Box3().setFromObject(m).getCenter(v);v.y=m.position.y+PM[byId(id).p].h*U;v.project(camera);const r=cv.getBoundingClientRect();return[r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]},get snap(){return snap},setSnap(o){Object.assign(snap,o)},ldLoad,loadModelAsync,loadIndex,moveSel,setSel,get sel(){return sel},get HALF(){return HALF},PARTS,PM,loadModel,exportModel,cellsOf:b=>cellsOf(b),fits:b=>fits(b),frame,setMode,COLORS};
+window.brickyard={dbgDrag:()=>drag&&{ok:drag.ok,nb:drag.nb,lift:!!drag.lift},geoOf:id=>geoC[id],connsOf,connect,quatOf,hitAt,meshOf:id=>meshes.get(id),screenOfV:v=>{v=v.clone().project(camera);const r=cv.getBoundingClientRect();return[r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]},bricks:()=>bricks,screenOf:id=>{const m=meshes.get(id),v=new THREE.Vector3();new THREE.Box3().setFromObject(m).getCenter(v);v.y=m.position.y+PM[byId(id).p].h*U;v.project(camera);const r=cv.getBoundingClientRect();return[r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]},get snap(){return snap},setSnap(o){Object.assign(snap,o)},ldLoad,loadModelAsync,loadIndex,moveSel,setSel,get sel(){return sel},get HALF(){return HALF},PARTS,PM,loadModel,exportModel,cellsOf:b=>cellsOf(b),fits:b=>fits(b),frame,setMode,COLORS};
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
 }
 </script>
