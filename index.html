@@ -825,6 +825,21 @@ function loadIndex(){
 }
 // nearest Brickyard colour to a hex colour
 function nearCol(hex){const c=new THREE.Color(hex);let best=0,bd=1e9;COLORS.forEach(([,h,a],i)=>{if(a)return;const d=new THREE.Color(h);const e=(c.r-d.r)**2+(c.g-d.g)**2+(c.b-d.b)**2;if(e<bd){bd=e;best=i}});return best}
+// Which of a library part's 1 x 1 x plate cells really hold plastic: sample points over its surfaces and keep the
+// cells that have some well inside them (not just touching a cell's edge). An L-shaped bracket or an arch then leaves
+// its empty corners free, so it can sit down onto the brick below or bridge over another part.
+function shapeCells(p,g){
+ const P=g.attributes.position.array,w=p.w,d=p.d,h=p.h,E=.08,EY=.03,set=new Set();
+ const A=new THREE.Vector3(),B=new THREE.Vector3(),C=new THREE.Vector3(),v=new THREE.Vector3();
+ const mark=(x,y,z)=>{const fx=x+w/2,fz=z+d/2,fy=y/U,i=Math.floor(fx),j=Math.floor(fz),k=Math.floor(fy);
+  if(i<0||j<0||k<0||i>=w||j>=d||k>=h)return;
+  if(fx-i<E||i+1-fx<E||fz-j<E||j+1-fz<E||fy-k<EY/U||k+1-fy<EY/U)return;set.add(i+','+j+','+k)};
+ for(let t=0;t<P.length;t+=9){A.fromArray(P,t);B.fromArray(P,t+3);C.fromArray(P,t+6);
+  const ar=v.subVectors(B,A).cross(C.clone().sub(A)).length()/2,n=Math.min(40,Math.ceil(Math.sqrt(ar/.004)));
+  for(let a=0;a<=n;a++)for(let b=0;a+b<=n;b++){const u=a/n||0,q=b/n||0,r=1-u-q;mark(A.x*r+B.x*u+C.x*q,A.y*r+B.y*u+C.y*q,A.z*r+B.z*u+C.z*q)}}
+ if(!set.size||set.size===w*d*h)return;               // nothing found, or a full box: keep the plain box
+ p.cells=set;p.occ=(p,x,z,k)=>p.cells.has((x+p.w/2-.5)+','+(z+p.d/2-.5)+','+k);
+}
 function ldRegister(id,n,desc,group){
  group.updateMatrixWorld(true);const gs=[],xs={};
  // parts drawn in the chosen colour go in gs; pieces with a fixed (direct) colour, like a printed eye, go in xs by colour
@@ -838,10 +853,19 @@ function ldRegister(id,n,desc,group){
  const xl=Object.entries(xs).map(([ci,a])=>[merge(a),+ci]);
  const g=merge(gs);g.rotateX(Math.PI);g.scale(1/20,1/20,1/20);g.computeBoundingBox();
  const b=g.boundingBox,sx=b.max.x-b.min.x,sy=b.max.y-b.min.y,sz=b.max.z-b.min.z,h2=v=>Math.round(v*2)/2;
- const ox=-h2((b.max.x+b.min.x)/2),oy=-b.min.y,oz=-h2((b.max.z+b.min.z)/2);g.translate(ox,oy,oz);
+ // Studs on top? (the flat area right at the top is small). If the part's body then ends between plate levels, as on
+ // some down brackets whose top plate sits above a longer arm, raise it so that top plate lines up with the grid.
+ let lift=0;{const P=g.attributes.position.array;let at=0;const A=new THREE.Vector3(),B=new THREE.Vector3(),C=new THREE.Vector3();
+  let ab=0;const lv=(y0)=>Math.min(A.y,B.y,C.y)>y0-.01&&Math.max(A.y,B.y,C.y)<y0+.01;
+  for(let t=0;t<P.length;t+=9){A.fromArray(P,t);B.fromArray(P,t+3);C.fromArray(P,t+6);
+   const ar=B.clone().sub(A).cross(C.clone().sub(A)).length()/2;
+   if(lv(b.max.y))at+=ar;else if(lv(b.max.y-.2))ab+=ar}
+  // stud tops at the very top, and a larger flat surface one stud-height lower for them to stand on
+  if(sy>.5&&at>.05&&at<.45*sx*sz&&ab>at){const fr=((sy-.2)/U)%1;if(fr>.05&&fr<.95)lift=(1-fr)*U}}
+ const ox=-h2((b.max.x+b.min.x)/2),oy=-b.min.y+lift,oz=-h2((b.max.z+b.min.z)/2);g.translate(ox,oy,oz);
  xl.forEach(([x])=>{x.rotateX(Math.PI);x.scale(1/20,1/20,1/20);x.translate(ox,oy,oz);x.computeBoundingSphere()});g.computeBoundingBox();g.computeBoundingSphere();
- const p={id,cat:'Library',name:desc,ld:n,o:[ox,oy,oz],w:Math.max(1,Math.round(sx)),d:Math.max(1,Math.round(sz)),h:Math.max(1,Math.round((sy-.1)/U)),build:()=>({m:[]})};
- if(xl.length)p.xl=xl;PM[id]=p;geoC[id]=g;xgeoC[id]=null;return p;
+ const p={id,cat:'Library',name:desc,ld:n,o:[ox,oy,oz],w:Math.max(1,Math.round(sx)),d:Math.max(1,Math.round(sz)),h:Math.max(1,Math.round((sy+lift-.1)/U)),build:()=>({m:[]})};
+ shapeCells(p,g);if(xl.length)p.xl=xl;PM[id]=p;geoC[id]=g;xgeoC[id]=null;return p;
 }
 function ldLoad(id){
  if(PM[id])return Promise.resolve(PM[id]);
@@ -988,7 +1012,8 @@ function target(h,pid=partId,r=rot,ign,t0){
  else{
   const b=byId(h.object.userData.id),hb=b.f?new THREE.Box3().setFromObject(meshes.get(b.id)):null;
   const by=hb?Math.round(hb.min.y/U):b.y,top=hb?Math.ceil(hb.max.y/U-.05):b.y+PM[b.p].h;
-  if(n.y>.5||h.point.y>top*U-.02)y=top;
+  if(n.y>.5||h.point.y>top*U-.02){y=top;
+   if(p.cells&&!b.f){const lo=Math.min(...localCells(p).map(c=>c[2]));for(let yy=Math.max(0,top-lo);yy<top;yy++){const t={id:0,p:pid,c:color,x,y:yy,z,r};if(fits(t,ign)){y=yy;break}}}}
   else if(n.y<-.5)y=(hb?Math.floor(hb.min.y/U+.05):b.y)-p.h;
   else{y=by;
    if(Math.abs(n.x)>Math.abs(n.z))x=n.x>0?floorG(q.x):floorG(q.x)+G()-W;
