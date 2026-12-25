@@ -39,6 +39,10 @@ header{grid-area:top;display:flex;align-items:center;gap:6px;padding:8px 12px;bo
 .tb{display:flex;align-items:center;justify-content:center;gap:6px;height:44px;min-width:44px;padding:0 10px;border-radius:10px;font-weight:500;white-space:nowrap;flex:none}
 .tb:hover{background:var(--soft)}.tb:disabled{opacity:.35}
 .tb[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+#saveb{position:relative;min-width:104px;justify-content:flex-start}
+#saveb .sdot{position:absolute;left:24px;top:9px;width:10px;height:10px;border-radius:50%;background:#2a9d4b;border:2px solid var(--bg)}
+#saveb[data-s=saving] .sdot{background:#e0a100}#saveb[data-s=err] .sdot{background:#d33}#saveb[data-s=err]{color:#d33}
+#saveb.pop{animation:pop .5s}@keyframes pop{40%{transform:scale(1.08)}}
 aside{grid-area:side;display:flex;flex-direction:column;border-right:1px solid var(--line);background:var(--bg);overflow:hidden}
 #srch{padding:10px 10px 0}#srch input{font:inherit;font-size:16px;width:100%;height:42px;padding:0 12px;border-radius:11px;border:1px solid var(--line);background:var(--soft);color:var(--ink);-webkit-user-select:text;user-select:text}
 #cats{display:flex;flex-wrap:wrap;gap:4px;padding:10px 10px 6px}
@@ -128,7 +132,11 @@ textarea{height:90px;resize:vertical;font-size:13px;font-family:ui-monospace,mon
  #colors{bottom:12px}#camb{bottom:72px}#selp{bottom:72px}
  .logo b{display:none}
 }
-@media (prefers-reduced-motion:reduce){#toast{transition:none}}
+@media (prefers-reduced-motion:reduce){#toast{transition:none}#saveb.pop{animation:none}}
+@media (max-width:1300px) and (min-width:721px){.logo b{display:none}.logo{margin-right:2px}header{gap:3px}.tb{padding:0 8px}#modes button{padding:0 11px}}
+@media (max-width:1100px) and (min-width:721px){.tb:not(#saveb) span{display:none}}
+@media (max-width:900px) and (min-width:721px){#modes button span{display:none}}
+@media (max-width:720px){#saveb{min-width:44px}}
 </style>
 </head>
 <body>
@@ -149,6 +157,7 @@ textarea{height:90px;resize:vertical;font-size:13px;font-family:ui-monospace,mon
  <button class="tb" id="snapb" title="Snapping options"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 4v8a6 6 0 0012 0V4"/><path d="M6 8h4M14 8h4"/></svg><span>Snap</span></button>
  <button class="tb" id="photo" title="Save a picture"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg><span>Photo</span></button>
  <button class="tb" id="list" title="Parts list"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/></svg><span>Parts</span></button>
+ <button class="tb" id="saveb" title="Save to library — your work also saves itself as you build" aria-live="polite"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4"/><rect x="8" y="13" width="8" height="5"/></svg><i class="sdot"></i><span>Saved</span></button>
  <button class="tb" id="menu" title="Models"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h6l2 2h8v10H4z"/></svg><span>Models</span></button>
 </header>
 <aside><div id="srch"><input type="search" id="q" placeholder="Search parts" aria-label="Search parts" autocomplete="off"></div><div id="cats"></div><div id="parts"></div>
@@ -748,7 +757,16 @@ function loadModel(data,keepUndo){
  return skipped;
 }
 const LS={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v);return true}catch(e){return false}}};
-let saveT;function autosave(){clearTimeout(saveT);saveT=setTimeout(()=>LS.set('brickyard.cur',exportModel()),300)}
+// the Save button shows the autosave state: Saving… while a change is waiting, then Saved (or Not saved if storage fails)
+let saveT,savedAt=null;
+function saveState(st){const b=$('#saveb');if(!b)return;b.dataset.s=st;
+ b.querySelector('span').textContent=st==='saving'?'Saving…':st==='err'?'Not saved':'Saved';
+ b.title=st==='err'?'Your browser would not store this model. Tap to try again, or use Models › Copy as JSON.':
+  'Saved on this iPad'+(savedAt?' at '+savedAt.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):'')+'. Tap to also keep a copy in your Models library.'}
+function saveNow(){clearTimeout(saveT);const ok=LS.set('brickyard.cur',exportModel());if(ok)savedAt=new Date();saveState(ok?'ok':'err');return ok}
+function autosave(){clearTimeout(saveT);saveState('saving');saveT=setTimeout(saveNow,300)}
+addEventListener('pagehide',()=>{if($('#saveb')&&$('#saveb').dataset.s==='saving')saveNow()});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&$('#saveb')&&$('#saveb').dataset.s==='saving')saveNow()});
 const lib=()=>{try{return JSON.parse(LS.get('brickyard.lib')||'[]')}catch(e){return[]}};
 
 /* ---------- sample model: cottage ---------- */
@@ -1296,11 +1314,15 @@ function renderLib(){
 }
 $('#menu').onclick=()=>{$('#mname').value=name;renderLib();renderBase();$('#dMenu').showModal()};
 $('#mname').oninput=e=>{name=e.target.value.trim()||'Untitled';$('#mn').textContent=name;autosave()};
-$('#msave').onclick=()=>{
+function saveToLib(){
  const L=lib(),o=JSON.parse(exportModel()),i=L.findIndex(m=>m.name===o.name);
  if(i>=0)L[i]=o;else L.unshift(o);
- toast(LS.set('brickyard.lib',JSON.stringify(L))?'Saved to library':'Storage unavailable');renderLib();
-};
+ const ok=LS.set('brickyard.lib',JSON.stringify(L))&&saveNow();
+ if(!ok)saveState('err');
+ toast(ok?`Saved “${o.name}” to your library`:'Storage unavailable');renderLib();return ok;
+}
+$('#msave').onclick=saveToLib;
+$('#saveb').onclick=()=>{if(saveToLib()){const b=$('#saveb');b.classList.remove('pop');void b.offsetWidth;b.classList.add('pop')}};
 $('#mnew').onclick=()=>{
  const op={del:bricks.map((b,i)=>({b,i})),add:[]};if(op.del.length)run(op);
  name='Untitled';$('#mname').value='';changed();$('#dMenu').close();toast('New model — undo brings the old one back');
@@ -1377,6 +1399,7 @@ $('#bcol').onclick=e=>{const b=e.target.closest('[data-bc]');if(!b)return;baseHe
 
 /* ---------- keyboard ---------- */
 addEventListener('keydown',e=>{
+ if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='s'){e.preventDefault();$('#saveb').click();return}
  if(e.target.matches('input,textarea'))return;
  const k=e.key.toLowerCase(),mod=e.metaKey||e.ctrlKey;
  if(mod&&k==='z'){e.preventDefault();e.shiftKey?doRedo():doUndo();return}
