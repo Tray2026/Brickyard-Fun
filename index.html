@@ -521,16 +521,24 @@ let snap={...SNAP0};
 try{Object.assign(snap,JSON.parse(localStorage.getItem('brickyard.snap')||'{}'))}catch(e){}
 const saveSnap=()=>{try{localStorage.setItem('brickyard.snap',JSON.stringify(snap))}catch(e){}};
 const G=()=>snap.grid,snapV=v=>Math.round(v/G())*G(),floorG=v=>Math.floor(v/G()+1e-9)*G();
+function freeCells(b){
+ const p=PM[b.p],q=quatOf(b.r,b.t||0),o=new Set(),v=new THREE.Vector3(),S=[-.375,-.125,.125,.375];
+ for(const [x,z,k] of localCells(p))for(const sx of S)for(const sz of S)for(const sy of (b.t===2||!b.t)?[.5]:[.2,.5,.8]){
+  v.set(x+sx,(k+sy)*U,z+sz).applyQuaternion(q);
+  o.add(Math.floor(2*(b.x+v.x)+1e-6)+','+Math.floor(b.y+v.y/U+1e-6)+','+Math.floor(2*(b.z+v.z)+1e-6));
+ }
+ return[...o];
+}
 function cellsOf(b){
- const o=[];if(b.f)return o;
+ const o=[];if(b.f)return b.s?freeCells(b):o;
  for(const [x,k,z] of rotCells(PM[b.p],b.r)){const X=Math.round(2*(b.x+x)),Z=Math.round(2*(b.z+z)),Y=b.y+k;o.push(X+','+Y+','+Z,(X+1)+','+Y+','+Z,X+','+Y+','+(Z+1),(X+1)+','+Y+','+(Z+1))}
  return o;
 }
 function fits(b,ign){
  const ig=ign instanceof Set?ign:new Set(ign?[ign]:[]);
  const p=PM[b.p],[W,D]=dims(p,b.r);
- if(b.f)return Math.abs(b.x)<=HALF&&Math.abs(b.z)<=HALF&&b.y>-.5&&b.y<MAXY;
- if(b.x<-HALF||b.z<-HALF||b.x+W>HALF||b.z+D>HALF||b.y<0||b.y+p.h>MAXY)return false;
+ if(b.f){if(!(Math.abs(b.x)<=HALF&&Math.abs(b.z)<=HALF&&b.y>-.5&&b.y<MAXY))return false;if(!b.s)return true}
+if(!b.f&&(b.x<-HALF||b.z<-HALF||b.x+W>HALF||b.z+D>HALF||b.y<0||b.y+p.h>MAXY))return false;
  if(snap.overlap)return true;
  return cellsOf(b).every(k=>{const v=occ.get(k);if(!v)return true;for(const id of v)if(!ig.has(id))return false;return true});
 }
@@ -700,7 +708,7 @@ const mk=(p,c,x,y,z,r)=>({id:nid++,p,c,x,y,z,r});
 
 /* ---------- serialise ---------- */
 let missingRows=[];
-const exportModel=()=>JSON.stringify({app:'brickyard',v:1,name,base:[HALF*2,baseHex],bricks:bricks.map(b=>{const a=[b.p,b.c,b.x,b.y,b.z,b.r];if(b.f||b.g)a.push(b.f?b.t||0:null);if(b.g)a.push(b.g);return a}).concat(missingRows)});
+const exportModel=()=>JSON.stringify({app:'brickyard',v:1,name,base:[HALF*2,baseHex],bricks:bricks.map(b=>{const a=[b.p,b.c,b.x,b.y,b.z,b.r];if(b.f||b.g)a.push(b.f?b.t||0:null);if(b.g||b.s)a.push(b.g||null);if(b.s)a.push(1);return a}).concat(missingRows)});
 function loadModel(data,keepUndo){
  let o=typeof data==='string'?JSON.parse(data):data;
  if(!o||!Array.isArray(o.bricks))throw new Error('No bricks found');
@@ -712,9 +720,9 @@ function loadModel(data,keepUndo){
   if(!Array.isArray(a)){skipped++;return}
   const [p,c,x,y,z,r,t,gr]=a,free=typeof t==='number';
   const okP=()=>free?[x,y,z].every(Number.isFinite)&&[r,t].every(Number.isInteger)&&t>=0&&t<6:[x*2,y,z*2,r].every(Number.isInteger);
-  if(typeof p==='string'&&p.startsWith('ld:')&&!PM[p]&&COLORS[c]&&okP()){missingRows.push(a.slice(0,8));return}
+  if(typeof p==='string'&&p.startsWith('ld:')&&!PM[p]&&COLORS[c]&&okP()){missingRows.push(a.slice(0,9));return}
   if(!PM[p]||!COLORS[c]||!okP()){skipped++;return}
-  const b=mk(p,c,x,y,z,((r%4)+4)%4);if(free){b.f=1;b.t=t}if(Number.isInteger(gr)&&gr>0)b.g=gr;
+  const b=mk(p,c,x,y,z,((r%4)+4)%4);if(free){b.f=1;b.t=t;if(a[8]===1)b.s=1}if(Number.isInteger(gr)&&gr>0)b.g=gr;
   if(fits(b))addB(b,bricks.length);else skipped++;
  });
  name=String(o.name||'Untitled').slice(0,60);
@@ -910,10 +918,11 @@ function target(h,pid=partId,r=rot,ign,t0){
  let y,x=snapV(q.x-W/2),z=snapV(q.z-D/2);
  if(h.object===base)y=0;
  else{
-  const b=byId(h.object.userData.id),top=b.y+PM[b.p].h;
+  const b=byId(h.object.userData.id),hb=b.f?new THREE.Box3().setFromObject(meshes.get(b.id)):null;
+  const by=hb?Math.round(hb.min.y/U):b.y,top=hb?Math.ceil(hb.max.y/U-.05):b.y+PM[b.p].h;
   if(n.y>.5||h.point.y>top*U-.02)y=top;
-  else if(n.y<-.5)y=b.y-p.h;
-  else{y=b.y;
+  else if(n.y<-.5)y=(hb?Math.floor(hb.min.y/U+.05):b.y)-p.h;
+  else{y=by;
    if(Math.abs(n.x)>Math.abs(n.z))x=n.x>0?floorG(q.x):floorG(q.x)+G()-W;
    else z=n.z>0?floorG(q.z):floorG(q.z)+G()-D;}
  }
@@ -940,7 +949,7 @@ function startDrag(id,cx,cy){
  const ids=mode==='select'?[...sel]:groupOf(id);
  const g=bricks.map((b,i)=>({b,i})).filter(e=>ids.includes(e.b.id));if(!g.length)return;
  const anchor=g.find(e=>e.b.id===id)||g[0];
- drag={id,g,anchor:anchor.b,ign:new Set(ids),objs:[base,...[...meshes].filter(([k])=>!ids.includes(k)).map(([,m])=>m)],nb:g.map(e=>e.b),ok:true,moved:false,mats:g.map(e=>meshes.get(e.b.id).material)};
+ drag={id,g,anchor:anchor.b,ref:anchor.b.f?new THREE.Box3().setFromObject(meshes.get(anchor.b.id)):null,ign:new Set(ids),objs:[base,...[...meshes].filter(([k])=>!ids.includes(k)).map(([,m])=>m)],nb:g.map(e=>e.b),ok:true,moved:false,mats:g.map(e=>meshes.get(e.b.id).material)};
  controls.enabled=false;tap=null;showGhost(null);
  toast(g.length>1?`Moving ${g.length} parts`:'Moving '+PM[anchor.b.p].name);
 }
@@ -950,10 +959,10 @@ function dragTo(cx,cy){
  ray.setFromCamera(ndc,camera);const h=ray.intersectObjects(drag.objs,true)[0];if(!h)return;
  const a=drag.anchor,t=target(h,a.p,a.r,drag.ign,drag.g.length===1?a.t:undefined);
  let nb;
- if(drag.g.length===1){let n={...a,x:t.x,y:t.y,z:t.z,r:t.r};if(t.f){n.f=1;n.t=t.t;const L=liftPlan({...n,host:t.host},drag.ign);if(L){drag.lift=L;n={...L.b};delete n.host;L.moves.forEach(m=>place(meshes.get(m.o.id),m.n))}}else{delete n.f;delete n.t}nb=[n]}
- else{if(t.f)return;const fa=a.f?dims(PM[a.p],a.r):null;
-  let dx=t.x-(fa?a.x-fa[0]/2:a.x),dy=t.y-a.y,dz=t.z-(fa?a.z-fa[1]/2:a.z);
-  if(fa){dx=snapV(dx);dz=snapV(dz);dy=Math.round(dy)}
+ if(drag.g.length===1&&(t.f||!a.s)){let n={...a,x:t.x,y:t.y,z:t.z,r:t.r};delete n.s;if(t.f){n.f=1;n.t=t.t;const L=liftPlan({...n,host:t.host},drag.ign);if(L){drag.lift=L;n={...L.b};delete n.host;L.moves.forEach(m=>place(meshes.get(m.o.id),m.n))}}else{delete n.f;delete n.t}nb=[n]}
+ else{if(t.f)return;const fa=a.f?dims(PM[a.p],a.r):null,rf=drag.ref;
+  let dx=t.x-a.x,dy=t.y-a.y,dz=t.z-a.z;
+  if(fa){const c=rf.getCenter(new THREE.Vector3());dx=snapV(t.x+fa[0]/2-c.x);dz=snapV(t.z+fa[1]/2-c.z);dy=Math.round(t.y-rf.min.y/U)}
   nb=drag.g.map(({b})=>({...b,x:b.x+dx,y:b.y+dy,z:b.z+dz}));}
  let ok=nb.every(n=>fits(n,drag.ign));
  if(!ok&&snap.stack)for(let k=1;k<60&&!ok;k++){const t2=nb.map(n=>({...n,y:n.y+k}));if(t2.every(n=>fits(n,drag.ign))){nb=t2;ok=true}}
@@ -1054,11 +1063,11 @@ function reorient(g,R){
  const C=box.getCenter(new THREE.Vector3()),y0=box.min.y,rd=v=>Math.round(v*400)/400;C.x=Math.round(C.x*2)/2;C.z=Math.round(C.z*2)/2;
  let nb=[];
  for(const {b} of g){const m=meshes.get(b.id),P=m.position.clone().sub(C).applyQuaternion(R).add(C),o=orientOf(R.clone().multiply(m.quaternion));if(!o)return null;
-  nb.push({...b,f:1,r:o[0],t:o[1],x:P.x,y:P.y/U,z:P.z})}
+  const n={...b,f:1,r:o[0],t:o[1],x:P.x,y:P.y/U,z:P.z};if(b.f&&!b.s)delete n.s;else n.s=1;nb.push(n)}
  const lo=Math.min(...nb.map(minYOf)),dy=(y0-lo)/U;
  return nb.map(n=>{n={...n,x:rd(n.x),y:rd(n.y+dy),z:rd(n.z)};
   if(!n.t){const [W,D]=dims(PM[n.p],n.r),gx=n.x-W/2,gz=n.z-D/2,ok=v=>Math.abs(v-Math.round(v))<1e-3;
-   if(ok(gx*2)&&ok(gz*2)&&ok(n.y)){const q={...n,x:Math.round(gx*2)/2,z:Math.round(gz*2)/2,y:Math.round(n.y)};delete q.f;delete q.t;return q}}
+   if(ok(gx*2)&&ok(gz*2)&&ok(n.y)){const q={...n,x:Math.round(gx*2)/2,z:Math.round(gz*2)/2,y:Math.round(n.y)};delete q.f;delete q.t;delete q.s;return q}}
   return n});
 }
 function moveSel(a){
@@ -1257,7 +1266,7 @@ let boot=null;try{const s=LS.get('brickyard.cur');boot=s?JSON.parse(s):sample();
 if(boot&&boot.bricks.some(a=>String(a[0]).startsWith('ld:')))loadModelAsync(boot).then(()=>{undo=[];redo=[];changed();frame(false)});
 undo=[];redo=[];changed();
 frame(false);
-window.brickyard={dbgDrag:()=>drag&&{ok:drag.ok,nb:drag.nb,lift:!!drag.lift},geoOf:id=>geoC[id],connsOf,connect,quatOf,hitAt,meshOf:id=>meshes.get(id),screenOfV:v=>{v=v.clone().project(camera);const r=cv.getBoundingClientRect();return[r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]},bricks:()=>bricks,screenOf:id=>{const m=meshes.get(id),v=new THREE.Vector3();new THREE.Box3().setFromObject(m).getCenter(v);v.y=m.position.y+PM[byId(id).p].h*U;v.project(camera);const r=cv.getBoundingClientRect();return[r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]},get snap(){return snap},setSnap(o){Object.assign(snap,o)},ldLoad,loadModelAsync,loadIndex,moveSel,setSel,get sel(){return sel},get HALF(){return HALF},PARTS,PM,loadModel,exportModel,cellsOf:b=>cellsOf(b),fits:b=>fits(b),frame,setMode,COLORS};
+window.brickyard={dbgDrag:()=>drag&&{ok:drag.ok,nb:drag.nb,lift:!!drag.lift},geoOf:id=>geoC[id],connsOf,connect,quatOf,hitAt,meshOf:id=>meshes.get(id),screenOfV:v=>{v=v.clone().project(camera);const r=cv.getBoundingClientRect();return[r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]},bricks:()=>bricks,screenOf:id=>{const m=meshes.get(id),v=new THREE.Vector3(),bx=new THREE.Box3().setFromObject(m);bx.getCenter(v);v.y=byId(id).f?bx.max.y:m.position.y+PM[byId(id).p].h*U;v.project(camera);const r=cv.getBoundingClientRect();return[r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]},get snap(){return snap},setSnap(o){Object.assign(snap,o)},ldLoad,loadModelAsync,loadIndex,moveSel,setSel,get sel(){return sel},get HALF(){return HALF},PARTS,PM,loadModel,exportModel,cellsOf:b=>cellsOf(b),fits:b=>fits(b),frame,setMode,COLORS};
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
 }
 </script>
