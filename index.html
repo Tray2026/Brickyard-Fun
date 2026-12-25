@@ -45,6 +45,8 @@ aside{grid-area:side;display:flex;flex-direction:column;border-right:1px solid v
 #cats button{height:34px;padding:0 11px;border-radius:17px;background:var(--soft);font-size:14px;font-weight:500}
 #cats button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
 #parts{flex:1;overflow-y:auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:6px 10px 16px;align-content:start;-webkit-overflow-scrolling:touch}
+#parts .colh{display:flex;align-items:center;gap:8px}#parts .colh small{color:var(--mut);font-weight:400}
+#parts .colh .sw{width:18px;height:18px;border-radius:5px;border:1px solid var(--line);flex:none}
 #parts .qty{position:absolute;top:5px;right:6px;font-size:12px;font-weight:600;color:var(--ink);background:var(--bg);border-radius:8px;padding:1px 6px}
 #parts button{position:relative;display:flex;flex-direction:column;align-items:center;padding:6px 4px 8px;border-radius:12px;border:2px solid transparent;background:var(--soft);font-size:13px;line-height:1.2;text-align:center;color:var(--mut)}
 #parts .none,#parts .sub{grid-column:1/-1;font-size:14px;color:var(--mut);padding:8px 2px;margin:0}
@@ -882,7 +884,11 @@ function renderParts(){
   else{
    const by=new Map(ldIndex.map(e=>[e.n,e]));
    html=`<p class="sub">Current building set · Set ${esc2(setData.set)}<br><small>${setData.parts.length} kinds of part, ${setData.pieces.toLocaleString()} pieces. Tapping one picks its colour too.</small></p>`+
-    setData.parts.map(([n,ci,qn])=>{const e=by.get(n);return e?tileL(e,ci).replace(/<\/button>$/,`<b class="qty">×${qn}</b></button>`):''}).join('')+
+    (()=>{const g=new Map();setData.parts.forEach(r=>{if(by.get(r[0])){if(!g.has(r[1]))g.set(r[1],[]);g.get(r[1]).push(r)}});
+     // colour sections, the colour with the most pieces first; parts inside by quantity
+     return [...g].map(([ci,rs])=>[ci,rs,rs.reduce((t,r)=>t+r[2],0)]).sort((a,b)=>b[2]-a[2]).map(([ci,rs,t])=>
+      `<p class="sub colh"><span class="sw${COLORS[ci][2]?' tr':''}" style="background:${COLORS[ci][1]}"></span>${esc2(COLORS[ci][0])} <small>${rs.length} kind${rs.length>1?'s':''} · ${t} piece${t>1?'s':''}</small></p>`+
+      rs.map(([n,c,qn])=>tileL(by.get(n),c).replace(/<\/button>$/,`<b class="qty">×${qn}</b></button>`)).join('')).join('')})()+
     (setData.skipped?`<p class="none">${setData.skipped} more pieces from this set aren’t in the parts library: printed pieces are left out, and some shapes aren’t available yet. Parts and quantities: Rebrickable.com data.</p>`:'');
   }
  }else if(cat==='Library'){
