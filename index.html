@@ -210,7 +210,7 @@ textarea{height:90px;resize:vertical;font-size:13px;font-family:ui-monospace,mon
    <button class="btn" id="mimp">Load pasted JSON</button>
    <label class="btn" style="display:flex;align-items:center;cursor:pointer">Open file…<input type="file" id="mfile" accept=".json,application/json,text/plain" hidden></label>
   </div>
-  <p class="note">Library parts: LDraw Parts Library, ldraw.org, CC BY 2.0. Element numbers: Rebrickable.com data. Brickyard is not affiliated with any toy company.</p>
+  <p class="note">Library parts: LDraw Parts Library and Parts Tracker, ldraw.org, CC BY 2.0 and CC BY 4.0. Element numbers: Rebrickable.com data. Brickyard is not affiliated with any toy company.</p>
   <p class="note">Models are kept in this browser on this device. Copy the JSON to back them up or move them to another device.</p>
  </div>
 </dialog>
@@ -791,11 +791,11 @@ function thumb(pid,ci){
 
 /* ---------- LDraw parts library ---------- */
 const LD_ROOT='https://raw.githubusercontent.com/gkjohnson/ldraw-parts-library/master/complete/ldraw/';
-let ldIndex=null,ldIndexP=null,ldLoader=null;const ldPending={};
+let ldExtra=new Set(),ldIndex=null,ldIndexP=null,ldLoader=null;const ldPending={};
 const ldOK=()=>!!THREE.LDrawLoader&&/^https?:$/.test(location.protocol)&&!/claudeusercontent|claude\.ai/.test(location.host);
 function loadIndex(){
  if(ldIndex)return Promise.resolve(ldIndex);
- return ldIndexP||(ldIndexP=fetch('ldraw-index.json').then(r=>{if(!r.ok)throw new Error('index');return r.json()}).then(o=>ldIndex=o.parts.map(([n,d,c,k=''])=>({n,d,c,id:'ld:'+n,lc:(n+' '+d+' '+c+' '+k).toLowerCase().replace(/ x /g,'×')}))).catch(e=>{ldIndexP=null;throw e}));
+ return ldIndexP||(ldIndexP=fetch('ldraw-index.json').then(r=>{if(!r.ok)throw new Error('index');return r.json()}).then(o=>(ldExtra=new Set(o.extra||[]),ldIndex=o.parts.map(([n,d,c,k=''])=>({n,d,c,id:'ld:'+n,lc:(n+' '+d+' '+c+' '+k).toLowerCase().replace(/ x /g,'×')})))).catch(e=>{ldIndexP=null;throw e}));
 }
 function ldRegister(id,n,desc,group){
  group.updateMatrixWorld(true);const gs=[];
@@ -815,7 +815,7 @@ function ldLoad(id){
   if(!ldOK())throw new Error('Library parts need the Brickyard website');
   if(!ldLoader){ldLoader=new THREE.LDrawLoader();ldLoader.setPartsLibraryPath(LD_ROOT)}
   const idx=await loadIndex().catch(()=>null),e=idx&&idx.find(x=>x.n===n);
-  const group=await new Promise((res,rej)=>ldLoader.load(LD_ROOT+'parts/'+encodeURIComponent(n)+'.dat',res,undefined,rej));
+  const group=await new Promise((res,rej)=>ldLoader.load(ldExtra.has(n)?'ldraw-extra/'+encodeURIComponent(n)+'.mpd':LD_ROOT+'parts/'+encodeURIComponent(n)+'.dat',res,undefined,rej));
   return ldRegister(id,n,e?e.d:'Part '+n,group);
  })().catch(err=>{delete ldPending[id];throw err});
 }
@@ -845,7 +845,7 @@ function loadElements(){
 const esc2=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const tileB=(p,c)=>`<button data-p="${p.id}" aria-pressed="${p.id===partId}" title="${esc2(p.name)}"><img alt="" src="${thumb(p.id,c)}">${esc2(p.name)}</button>`;
 const tileL=(e,col)=>PM[e.id]?tileB(PM[e.id],col??Math.min(color,COLORS.length-1)).replace('<button ',col!=null?`<button data-col="${col}" `:'<button '):`<button data-p="${e.id}"${col!=null?` data-col="${col}"`:''} aria-pressed="${e.id===partId}" title="${esc2(e.d)}"><img alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" data-lazy="${e.id}">${esc2(e.d)}<small>${esc2(e.n)}</small></button>`;
-const libNote=()=>`<p class="none">Library parts come from the <a href="https://www.ldraw.org" target="_blank" rel="noopener">LDraw parts library</a> (CC BY 2.0). Each one downloads the first time you use it.</p>`;
+const libNote=()=>`<p class="none">Library parts come from the <a href="https://www.ldraw.org" target="_blank" rel="noopener">LDraw parts library</a> (CC BY 2.0 and 4.0). Each one downloads the first time you use it.</p>`;
 function renderParts(){
  const c=Math.min(color,COLORS.length-1),el=$('#parts');
  const q=query.toLowerCase().replace(/(\d)\s*x\s*(?=\d)/g,'$1×').split(/\s+/).filter(Boolean);
@@ -871,7 +871,7 @@ function renderParts(){
    const by=new Map(ldIndex.map(e=>[e.n,e]));
    html=`<p class="sub">Current building set · Set ${esc2(setData.set)}<br><small>${setData.parts.length} kinds of part, ${setData.pieces.toLocaleString()} pieces. Tapping one picks its colour too.</small></p>`+
     setData.parts.map(([n,ci,qn])=>{const e=by.get(n);return e?tileL(e,ci).replace(/<\/button>$/,`<b class="qty">×${qn}</b></button>`):''}).join('')+
-    (setData.skipped?`<p class="none">${setData.skipped} more pieces from this set are newer shapes that aren’t in the parts library yet. Parts and quantities: Rebrickable.com data.</p>`:'');
+    (setData.skipped?`<p class="none">${setData.skipped} more pieces from this set aren’t in the parts library: printed pieces are left out, and some shapes aren’t available yet. Parts and quantities: Rebrickable.com data.</p>`:'');
   }
  }else if(cat==='Library'){
   if(!ldOK())html='<p class="none">The parts library works in the Brickyard website and Home Screen app, not inside Claude.</p>';
