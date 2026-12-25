@@ -829,14 +829,20 @@ function nearCol(hex){const c=new THREE.Color(hex);let best=0,bd=1e9;COLORS.forE
 // cells that have some well inside them (not just touching a cell's edge). An L-shaped bracket or an arch then leaves
 // its empty corners free, so it can sit down onto the brick below or bridge over another part.
 function shapeCells(p,g){
- const P=g.attributes.position.array,w=p.w,d=p.d,h=p.h,E=.08,EY=.03,set=new Set();
+ const P=g.attributes.position.array,w=p.w,d=p.d,h=p.h,E=.08,EY=.03,set=new Set(),stud=new Set(),floor=new Set();let flat=false;
  const A=new THREE.Vector3(),B=new THREE.Vector3(),C=new THREE.Vector3(),v=new THREE.Vector3();
  const mark=(x,y,z)=>{const fx=x+w/2,fz=z+d/2,fy=y/U,i=Math.floor(fx),j=Math.floor(fz),k=Math.floor(fy);
   if(i<0||j<0||k<0||i>=w||j>=d||k>=h)return;
-  if(fx-i<E||i+1-fx<E||fz-j<E||j+1-fz<E||fy-k<EY/U||k+1-fy<EY/U)return;set.add(i+','+j+','+k)};
+  const key=i+','+j+','+k;
+  if(flat&&(fy-k)*U<.01)floor.add(key);      // a flat surface right at the cell's floor
+  if(fx-i<E||i+1-fx<E||fz-j<E||j+1-fz<E||fy-k<EY/U||k+1-fy<EY/U)return;
+  // a stud standing up from that floor is not in the way: the part above presses down over it
+  const cx=fx-i-.5,cz=fz-j-.5;if((fy-k)*U<.22&&cx*cx+cz*cz<.33*.33){stud.add(key);return}
+  set.add(key)};
  for(let t=0;t<P.length;t+=9){A.fromArray(P,t);B.fromArray(P,t+3);C.fromArray(P,t+6);
-  const ar=v.subVectors(B,A).cross(C.clone().sub(A)).length()/2,n=Math.min(40,Math.ceil(Math.sqrt(ar/.004)));
+  const nv=v.subVectors(B,A).cross(C.clone().sub(A)),ar=nv.length()/2;flat=ar>0&&Math.abs(nv.y)/(2*ar)>.98;const n=Math.min(40,Math.ceil(Math.sqrt(ar/.004)));
   for(let a=0;a<=n;a++)for(let b=0;a+b<=n;b++){const u=a/n||0,q=b/n||0,r=1-u-q;mark(A.x*r+B.x*u+C.x*q,A.y*r+B.y*u+C.y*q,A.z*r+B.z*u+C.z*q)}}
+ stud.forEach(k=>{if(!floor.has(k))set.add(k)});   // round bumps with no floor under them are part of the body
  if(!set.size||set.size===w*d*h)return;               // nothing found, or a full box: keep the plain box
  p.cells=set;p.occ=(p,x,z,k)=>p.cells.has((x+p.w/2-.5)+','+(z+p.d/2-.5)+','+k);
 }
