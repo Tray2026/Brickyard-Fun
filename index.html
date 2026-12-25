@@ -45,7 +45,8 @@ aside{grid-area:side;display:flex;flex-direction:column;border-right:1px solid v
 #cats button{height:34px;padding:0 11px;border-radius:17px;background:var(--soft);font-size:14px;font-weight:500}
 #cats button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
 #parts{flex:1;overflow-y:auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:6px 10px 16px;align-content:start;-webkit-overflow-scrolling:touch}
-#parts .colh{display:flex;align-items:center;gap:8px}#parts .colh small{color:var(--mut);font-weight:400}
+#parts .colh{display:flex;align-items:center;gap:8px;cursor:pointer;min-height:44px;padding:6px 4px;border-radius:10px;background:var(--soft);margin-top:6px;-webkit-user-select:none;user-select:none}#parts .colh .chev{width:14px;color:var(--mut)}
+#parts .colall{display:flex;gap:16px;padding-top:4px}#parts .colall span{color:var(--acc);cursor:pointer;font-weight:500;padding:6px 0}#parts .colh small{color:var(--mut);font-weight:400}
 #parts .colh .sw{width:18px;height:18px;border-radius:5px;border:1px solid var(--line);flex:none}
 #parts .qty{position:absolute;top:5px;right:6px;font-size:12px;font-weight:600;color:var(--ink);background:var(--bg);border-radius:8px;padding:1px 6px}
 #parts button{position:relative;display:flex;flex-direction:column;align-items:center;padding:6px 4px 8px;border-radius:12px;border:2px solid transparent;background:var(--soft);font-size:13px;line-height:1.2;text-align:center;color:var(--mut)}
@@ -435,6 +436,9 @@ dt('antenna1x1x4','Antenna 1×1×4',1,1,12,bAntenna,{occ:occRound});dt('lamp1x1x
 const PM={};PARTS.forEach(p=>PM[p.id]=p);
 const CATS=[...new Set(PARTS.map(p=>p.cat)),'Library','Current set'];
 const SETNUM='21361';let setData=null,setP=null;
+// colours open in the Current set (everything starts closed); remembered between visits
+let setOpen=new Set();try{setOpen=new Set(JSON.parse(localStorage.getItem('brickyard.setOpen')||'[]'))}catch(e){}
+const saveSetOpen=()=>{try{localStorage.setItem('brickyard.setOpen',JSON.stringify([...setOpen]))}catch(e){}};
 function loadSet(){if(setData)return Promise.resolve(setData);return setP||(setP=fetch('sets/'+SETNUM+'.json').then(r=>{if(!r.ok)throw new Error('set');return r.json()}).then(o=>setData=o).catch(e=>{setP=null;throw e}))}
 
 THREE.ColorManagement.legacyMode=false;
@@ -886,9 +890,10 @@ function renderParts(){
    html=`<p class="sub">Current building set · Set ${esc2(setData.set)}<br><small>${setData.parts.length} kinds of part, ${setData.pieces.toLocaleString()} pieces. Tapping one picks its colour too.</small></p>`+
     (()=>{const g=new Map();setData.parts.forEach(r=>{if(by.get(r[0])){if(!g.has(r[1]))g.set(r[1],[]);g.get(r[1]).push(r)}});
      // colour sections, the colour with the most pieces first; parts inside by quantity
-     return [...g].map(([ci,rs])=>[ci,rs,rs.reduce((t,r)=>t+r[2],0)]).sort((a,b)=>b[2]-a[2]).map(([ci,rs,t])=>
-      `<p class="sub colh"><span class="sw${COLORS[ci][2]?' tr':''}" style="background:${COLORS[ci][1]}"></span>${esc2(COLORS[ci][0])} <small>${rs.length} kind${rs.length>1?'s':''} · ${t} piece${t>1?'s':''}</small></p>`+
-      rs.map(([n,c,qn])=>tileL(by.get(n),c).replace(/<\/button>$/,`<b class="qty">×${qn}</b></button>`)).join('')).join('')})()+
+     return `<p class="sub colall"><span role="button" tabindex="0" data-colall="open">Open all</span><span role="button" tabindex="0" data-colall="close">Close all</span></p>`+
+      [...g].map(([ci,rs])=>[ci,rs,rs.reduce((t,r)=>t+r[2],0)]).sort((a,b)=>b[2]-a[2]).map(([ci,rs,t])=>{const op=setOpen.has(ci);return(
+      `<p class="sub colh" role="button" tabindex="0" aria-expanded="${op}" data-colh="${ci}"><span class="chev">${op?'▾':'▸'}</span><span class="sw${COLORS[ci][2]?' tr':''}" style="background:${COLORS[ci][1]}"></span>${esc2(COLORS[ci][0])} <small>${rs.length} kind${rs.length>1?'s':''} · ${t} piece${t>1?'s':''}</small></p>`+
+      (op?rs:[]).map(([n,c,qn])=>tileL(by.get(n),c).replace(/<\/button>$/,`<b class="qty">×${qn}</b></button>`)).join(''))}).join('')})()+
     (setData.skipped?`<p class="none">${setData.skipped} more pieces from this set aren’t in the parts library: printed pieces are left out, and some shapes aren’t available yet. Parts and quantities: Rebrickable.com data.</p>`:'');
   }
  }else if(cat==='Library'){
@@ -916,7 +921,15 @@ function renderColors(){
 }
 $('#cats').onclick=e=>{const b=e.target.closest('button');if(!b)return;cat=b.dataset.c;query='';libShow=60;$('#q').value='';renderCats();renderParts();$('#parts').scrollTop=0};
 $('#q').oninput=e=>{query=e.target.value.trim();libShow=60;renderCats();renderParts()};
+function setToggle(t){
+ if(t.dataset.colall){const all=[...new Set(setData.parts.map(r=>r[1]))];setOpen=new Set(t.dataset.colall==='open'?all:[]);}
+ else{const ci=+t.dataset.colh;setOpen.has(ci)?setOpen.delete(ci):setOpen.add(ci)}
+ saveSetOpen();const top=t.dataset.colh;renderParts();
+ if(top!=null){const h=$(`#parts [data-colh="${top}"]`);if(h)h.scrollIntoView({block:'nearest'})}
+}
+$('#parts').onkeydown=e=>{const t=e.target.closest('[data-colh],[data-colall]');if(t&&(e.key==='Enter'||e.key===' ')){e.preventDefault();setToggle(t)}};
 $('#parts').onclick=async e=>{
+ const tg=e.target.closest('[data-colh],[data-colall]');if(tg){setToggle(tg);return}
  const b=e.target.closest('button');if(!b)return;
  if(b.dataset.more){libShow+=60;renderParts();return}
  const id=b.dataset.p;
