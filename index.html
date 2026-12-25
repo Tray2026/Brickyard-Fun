@@ -68,8 +68,10 @@ main{grid-area:view;position:relative;overflow:hidden;background:var(--sky)}
 #stat b{color:var(--ink);font-weight:700}
 #hint{right:12px;top:12px;padding:8px 14px;font-size:13px;color:var(--mut);max-width:290px}
 #camb{right:12px;bottom:calc(80px + env(safe-area-inset-bottom));display:flex;flex-direction:column;padding:4px}
-#selp{left:12px;bottom:calc(80px + env(safe-area-inset-bottom));padding:10px;width:268px}
-#selp h3{flex:1;margin:0 4px;font-size:15px}
+#selp{padding:10px;overflow:auto;flex:1}
+aside.selmode>:not(#selp){display:none!important}
+#selp h3{flex:1 1 100%;margin:0 4px 4px;font-size:15px}
+#selp .selh{flex-wrap:wrap}#selp .selh button{flex:1}
 .selh{display:flex;align-items:center;gap:4px;margin-bottom:8px}
 .selh button{height:36px;padding:0 10px;border-radius:9px;background:var(--soft);font-size:13px;font-weight:500}
 .selh button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
@@ -145,16 +147,8 @@ textarea{height:90px;resize:vertical;font-size:13px;font-family:ui-monospace,mon
  <button class="tb" id="list" title="Parts list"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/></svg><span>Parts</span></button>
  <button class="tb" id="menu" title="Models"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h6l2 2h8v10H4z"/></svg><span>Models</span></button>
 </header>
-<aside><div id="srch"><input type="search" id="q" placeholder="Search parts" aria-label="Search parts" autocomplete="off"></div><div id="cats"></div><div id="parts"></div></aside>
-<main id="view">
- <canvas id="cv"></canvas>
- <div id="stat" class="float"><b id="cnt">0</b> parts · <span id="mn">Untitled</span></div>
- <div id="hint" class="float">Tap to place · drag to orbit · two fingers to pan and pinch to zoom · press and hold a part to drag it</div>
- <div id="camb" class="float">
-  <button class="tb" id="fit" title="Frame model"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
-  <button class="tb" id="top" title="Top view"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="5" width="14" height="14" rx="2"/><circle cx="12" cy="12" r="2"/></svg></button>
- </div>
- <div id="selp" class="float" hidden>
+<aside><div id="srch"><input type="search" id="q" placeholder="Search parts" aria-label="Search parts" autocomplete="off"></div><div id="cats"></div><div id="parts"></div>
+ <div id="selp" hidden>
   <div class="selh"><h3 id="seln">Nothing selected</h3><button id="multib" data-mv="multi" aria-pressed="false">Add more</button><button data-mv="all">All</button></div>
   <div class="pad">
    <button data-mv="up" title="Raise">Up</button>
@@ -174,6 +168,15 @@ textarea{height:90px;resize:vertical;font-size:13px;font-family:ui-monospace,mon
    <button data-mv="del" class="dng">Delete</button>
   </div>
   <p class="note">Tap a colour to repaint the selection. Grouped parts are picked and moved together.</p>
+ </div>
+</aside>
+<main id="view">
+ <canvas id="cv"></canvas>
+ <div id="stat" class="float"><b id="cnt">0</b> parts · <span id="mn">Untitled</span></div>
+ <div id="hint" class="float">Tap to place · drag to orbit · two fingers to pan and pinch to zoom · press and hold a part to drag it</div>
+ <div id="camb" class="float">
+  <button class="tb" id="fit" title="Frame model"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+  <button class="tb" id="top" title="Top view"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="5" width="14" height="14" rx="2"/><circle cx="12" cy="12" r="2"/></svg></button>
  </div>
  <div id="stepbar" class="float" hidden>
   <button class="tb" id="sprev" title="Previous step">◀</button>
@@ -1039,7 +1042,7 @@ function refreshSel(){
  for(const id of [...sel])if(!byId(id))sel.delete(id);
  selG.children.forEach(c=>c.geometry.dispose());selG.clear();
  sel.forEach(id=>{const h=new THREE.BoxHelper(meshes.get(id),0xffd23f);h.material.depthTest=false;h.renderOrder=3;selG.add(h)});
- const n=sel.size;$('#selp').hidden=mode!=='select'||stepMode;
+ const n=sel.size;$('#selp').hidden=mode!=='select'||stepMode;document.querySelector('aside').classList.toggle('selmode',!$('#selp').hidden);
  const sg=selGroup();
  if(n===1){const b=byId([...sel][0]);$('#seln').textContent=`${PM[b.p].name} · ${COLORS[b.c][0]}`}
  else $('#seln').textContent=sg?`Group of ${n} parts`:n?`${n} parts selected`:'Nothing selected';
