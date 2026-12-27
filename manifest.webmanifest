@@ -1,6 +1,6 @@
 {
-  "name": "Brickyard",
-  "short_name": "Brickyard",
+  "name": "Bricked Up!",
+  "short_name": "Bricked Up!",
   "description": "Build 3D brick models on your iPad.",
   "start_url": "./",
   "scope": "./",
