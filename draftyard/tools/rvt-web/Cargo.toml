@@ -1,0 +1,40 @@
+[package]
+name = "rvt-web"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Browser bindings for the rvt crate, used by Draftyard to open Revit files."
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rvt = { version = "=0.29.0", features = ["unstable-research"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wasm-bindgen = "=0.2.118"
+js-sys = "=0.3.95"
+
+# The crate as published, but for rvt.patch, which vendor.sh puts on top:
+# - large files are read a piece at a time and unpacked in place, which more than
+#   halves the memory they take, and what several steps ask for is worked out once;
+# - the shapes Revit saved for its own views are read from 2015 on, and thinned
+#   once for each family (src/thin.rs);
+# - a surface the crate refuses, as its outline is open by a hair or a neighbour
+#   can't be read, is filled from the points stored along its edges.
+[patch.crates-io]
+rvt = { path = "vendor/rvt" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Small, but for the two that do most of the work.
+[profile.release.package.memchr]
+opt-level = 3
+[profile.release.package.miniz_oxide]
+opt-level = 3

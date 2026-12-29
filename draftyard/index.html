@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Draftyard</title>
+<meta name="claude:search" content="Draftyard is a building modeller for iPad and the web, in the spirit of Revit. Draw walls, doors, windows, floors, roofs, stairs and rooms in plan and see them in 3D, elevations, sections and schedules. It opens Revit RVT files in the browser without uploading them, and exports IFC.">
+<meta name="description" content="Building models in the browser. Draw in plan, see it in 3D, sections and schedules, and open Revit files.">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Draftyard">
+<meta name="theme-color" content="#e8ecf1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#12161d" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="preload" href="fonts/barlow-latin-500-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app" hidden>
+  <header id="top"></header>
+  <div id="ribbon"></div>
+  <aside id="props" class="side" aria-label="Properties"></aside>
+  <main id="work">
+    <div id="views"></div>
+    <div id="stage">
+      <canvas id="gl"></canvas>
+      <canvas id="ink" aria-label="Drawing area" role="img"></canvas>
+      <div id="cubes"></div>
+      <div id="options" hidden></div>
+    </div>
+  </main>
+  <aside id="tree" class="side" aria-label="Project browser"></aside>
+  <footer id="bar"></footer>
+</div>
+<div id="home"></div>
+<div id="layer"></div>
+<noscript><p style="padding:24px">Draftyard needs JavaScript to run.</p></noscript>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
